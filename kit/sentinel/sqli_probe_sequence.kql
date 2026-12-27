@@ -1,0 +1,15 @@
+// name: SQL injection probes in sequence
+// description: One path got a number followed by a quote, by a minus and by a double quote.
+// severity: High
+// tactics: InitialAccess
+// frequency: PT15M
+// period: PT45M
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+web
+| extend probe = case(query matches regex @"=[0-9]+(%27|')(&|$)", "quote", query matches regex @"=[0-9]+(-|%2[Dd])(&|$)", "minus", query matches regex @'=[0-9]+(%22|")(&|$)', "dquote", "")
+| where probe != ""
+| summarize probes = dcount(probe), last_seen = max(TimeGenerated) by client_ip, path
+| where probes == 3 and last_seen > ago(20m)

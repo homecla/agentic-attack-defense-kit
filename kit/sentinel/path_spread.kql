@@ -1,0 +1,13 @@
+// name: Many different paths from one client
+// description: Many different paths in a day, whatever the status. Tune it on your own traffic.
+// severity: Low
+// tactics: Reconnaissance
+// frequency: PT1H
+// period: P1D
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+web
+| summarize paths = dcount(path, 2), last_seen = max(TimeGenerated), sample = make_set(path, 20) by client_ip
+| where paths >= @PATH_SPREAD@ and last_seen > ago(65m)

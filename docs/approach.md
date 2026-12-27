@@ -14,7 +14,7 @@ The kit puts its weight on these three. Signatures are there too, but they only 
 
 **Generic first.** No rule names an application, a path in use or a host. All of that is read from the application by scripts and kept in its own folder.
 
-**Write a rule once.** WAF rules exist in one syntax. A converter makes the cloud versions, and a report lists whatever could not be converted. Nothing is dropped in silence.
+**Write a rule once.** WAF rules exist in one syntax. A converter makes the cloud versions, and a report lists whatever could not be converted. Nothing is dropped in silence. Detection rules are written for each SIEM instead, because each one counts and correlates in its own way. They share the values: decoys, accounts and thresholds.
 
 **Divert before blocking.** A block tells the attacker to change address. A diverted client keeps getting plausible answers, spends its time on data that does not exist, and shows how it works.
 

@@ -1,0 +1,15 @@
+// name: Many WAF matches from one client
+// description: Many requests matched WAF rules in half an hour.
+// severity: Medium
+// tactics: Reconnaissance
+// frequency: PT15M
+// period: PT30M
+// entity: IP:Address:client_ip
+let waf = @WAF@
+    | where client_ip !in (dynamic([@EXCLUDE@]))
+    | mv-expand message = messages
+    | extend rule = tostring(message.details.ruleId), request = tostring(request_id)
+    | where isnotempty(rule);
+waf
+| summarize requests = dcount(request), rules = make_set(rule, 30) by client_ip
+| where requests >= @WAF_MATCHES@

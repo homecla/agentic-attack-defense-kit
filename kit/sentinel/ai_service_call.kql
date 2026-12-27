@@ -1,0 +1,10 @@
+// name: A server calls an AI service
+// description: An outgoing call to the API of a language model. Needs DNS logs in the ASIM format. Leave out, with ai_clients, the systems that do it for work.
+// severity: Medium
+// tactics: CommandAndControl
+// frequency: PT5M
+// period: PT10M
+// entity: Host:HostName:host
+_Im_Dns
+| where DnsQuery matches regex @'(?i)^(@AI_SERVICES@)\.?$' and SrcHostname !in~ (dynamic([@AI_CLIENTS@]))
+| summarize requests = count(), services = make_set(DnsQuery, 20) by host = SrcHostname

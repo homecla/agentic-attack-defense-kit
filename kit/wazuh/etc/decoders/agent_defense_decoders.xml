@@ -1,0 +1,48 @@
+<!-- Wazuh 4.x. The prefix comes from out_format in ossec-localfile.xml: without it the decoder of Wazuh for JSON would come first. -->
+<decoder name="kit-web">
+  <prematch>^kit-web</prematch>
+</decoder>
+<decoder name="kit-web-fields">
+  <parent>kit-web</parent>
+  <prematch offset="after_parent">^: </prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>
+<decoder name="kit-web-fields">
+  <parent>kit-web</parent>
+  <regex type="pcre2">"client_ip":"([^"]+)"</regex>
+  <order>srcip</order>
+</decoder>
+<decoder name="kit-web-fields">
+  <parent>kit-web</parent>
+  <regex type="pcre2">"uri":"([^"?]*)</regex>
+  <order>url</order>
+</decoder>
+<!-- /orders/123 gives /orders/ : the address of a numbered record, without its number. -->
+<decoder name="kit-web-fields">
+  <parent>kit-web</parent>
+  <regex type="pcre2">"uri":"([^"?]*/)[0-9]+/?["?]</regex>
+  <order>record</order>
+</decoder>
+
+<decoder name="kit-decoy">
+  <prematch>^kit-decoy</prematch>
+</decoder>
+<decoder name="kit-decoy-fields">
+  <parent>kit-decoy</parent>
+  <prematch offset="after_parent">^: </prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>
+<decoder name="kit-decoy-fields">
+  <parent>kit-decoy</parent>
+  <regex type="pcre2">"client_ip":"([^"]+)"</regex>
+  <order>srcip</order>
+</decoder>
+
+<decoder name="kit-audit">
+  <prematch>^kit-audit</prematch>
+</decoder>
+<decoder name="kit-audit-fields">
+  <parent>kit-audit</parent>
+  <prematch offset="after_parent">^: </prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>

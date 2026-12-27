@@ -3,12 +3,13 @@
 
 Decoys on paths in use (or that may be in use) are left out. It needs paths.json or observed.json, and headers.json.
 """
-import argparse, json, re, shutil, subprocess, sys
+import argparse, json, re, shutil, subprocess, sys, uuid
 from pathlib import Path
 from site_ import Site, check
 
 DEFAULTS = {"enumeration_burst": 100, "slow_enumeration": 400, "path_spread": 1000}     # examples: learn yours with tools/baseline.py
 SEQUENTIAL = 200            # numbered records that one client reads in a quarter of an hour
+COUNTS = {"after_decoy": 20, "api_calls": 5, "waf_matches": 50, "waf_sqli": 5}     # wazuh, sentinel, splunk
 SCRIPTS = ["jsp", "jspx", "asp", "aspx", "ashx", "asmx", "php", "phtml", "cfm"]
 AI = ["api.anthropic.com", "api.openai.com", "api.deepseek.com", "open.bigmodel.cn", "api.x.ai", "xcai.pro"]     # the FBI list, and OpenAI
 
@@ -203,6 +204,50 @@ if not accounts:
 for f in (out / "secops").glob("*.yaral"):
     t = f.read_text().replace("@DECOYS@", rx[2:-1]).replace("@ACCOUNTS@", names).replace("@SCRIPTS@", script_rx).replace("@AI_SERVICES@", "|".join(map(re.escape, ai))).replace("@MISSING@", " or ".join(f"$e.network.http.response_code = {s}" for s in missing))
     f.write_text(re.sub(r"@(\w+)@", lambda m: str(th[m[1].lower()]), t))
+
+# Wazuh, Sentinel, Splunk: the same values, each in the way its files write them
+if set(rx + script_rx + names) & set("'\"&<>@`"):
+    sys.exit("a decoy path or account holds one of ' \" & < > @ `: the rules for Wazuh, Sentinel and Splunk cannot hold it")
+ips, hosts_ai = site.get("detection", "exclude_ips", []), site.get("detection", "ai_clients", [])
+tables = {k: site.get("sentinel", f"{k}_table", d) for k, d in (("gateway", "KitGateway_CL"), ("waf", "KitWaf_CL"), ("decoy", "KitDecoy_CL"))}
+fill = {"DECOYS": rx, "ACCOUNTS": names, "SCRIPTS": script_rx, "AI_SERVICES": "|".join(map(re.escape, ai)), "MISSING_RX": "|".join(map(str, missing)), "MISSING_LIST": ", ".join(map(str, missing)),
+        **{k.upper(): v for k, v in {**th, **COUNTS}.items()}, **{k.upper(): v for k, v in tables.items()},
+        "NOT_IPS": "".join(f"\n    <srcip negate=\"yes\">{i}</srcip>" for i in ips), "NOT_HOSTS": "".join(f'\n    <field name="host.name" negate="yes" type="pcre2">^{re.escape(h)}$</field>' for h in hosts_ai),
+        # Behind nginx, the nginx log already gives the alert for a decoy: the log of the decoy would give a second one.
+        "DECOY_LOG_LEVEL": 2 if behind_nginx else 10, "VIA_KQL": 'and client_ip_source != "xff" ' if behind_nginx else "", "VIA_SPL": 'client_ip_source!=xff' if behind_nginx else "",
+        "EXCLUDE": ", ".join(f'"{i}"' for i in ips), "AI_CLIENTS": ", ".join(f'"{h}"' for h in hosts_ai), "INDEX": site.get("splunk", "index", "main"),
+        "EXCLUDE_SPL": "".join(f'client_ip!="{i}" ' for i in ips), "EXCLUDE_WAF_SPL": "".join(f'transaction.client_ip!="{i}" ' for i in ips),
+        "NOT_HOSTS_SPL": "AND NOT host IN (" + ", ".join(f'"{h}"' for h in hosts_ai) + ") " if hosts_ai else ""}
+for d in ("wazuh", "sentinel", "splunk"):
+    shutil.copytree(kit / d, out / d)
+    for f in (out / d).rglob("*.*"):
+        f.write_text(re.sub(r"@([A-Z_]+)@", lambda m: str(fill[m[1]]), f.read_text()))
+if not accounts:
+    (out / "sentinel/decoy_account_entra.kql").unlink()
+arm = lambda params, res: json.dumps({"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", "contentVersion": "1.0.0.0",
+                                      "parameters": {"workspace": {"type": "string"}, **params}, "resources": res}, indent=1) + "\n"
+res = []
+for f in sorted((out / "sentinel").glob("*.kql")):
+    lines = f.read_text().splitlines()
+    h = dict(l[3:].split(": ", 1) for l in lines if re.match(r"// [a-z]+: ", l))
+    query = "\n".join(l for l in lines if not re.match(r"// [a-z]+: ", l))
+    if len(query) > 10000:
+        sys.exit(f"{f.name}: {len(query)} characters, Sentinel takes 10000: use fewer decoys")
+    kind, ident, col = h["entity"].split(":")
+    res.append({"type": "Microsoft.SecurityInsights/alertRules", "apiVersion": "2025-09-01", "name": str(uuid.uuid5(uuid.NAMESPACE_URL, "agent-defense/" + f.stem)), "kind": "Scheduled",
+                "scope": "[resourceId('Microsoft.OperationalInsights/workspaces', parameters('workspace'))]",
+                "properties": {"displayName": h["name"], "description": h["description"], "severity": h["severity"], "enabled": "[parameters('enabled')]", "query": query,
+                               "queryFrequency": h["frequency"], "queryPeriod": h["period"], "triggerOperator": "GreaterThan", "triggerThreshold": 0,
+                               "suppressionEnabled": False, "suppressionDuration": "PT5H", "tactics": h["tactics"].split(","), "eventGroupingSettings": {"aggregationKind": "AlertPerResult"},
+                               "entityMappings": [{"entityType": kind, "fieldMappings": [{"identifier": ident, "columnName": col}]}],
+                               # The windows overlap, so a rule finds the same client again: one incident a day for each client and rule.
+                               "incidentConfiguration": {"createIncident": True, "groupingConfiguration": {"enabled": True, "reopenClosedIncident": False, "lookbackDuration": "P1D", "matchingMethod": "AllEntities"}}}})
+(out / "sentinel/analytics-rules.json").write_text(arm({"enabled": {"type": "bool", "defaultValue": True}}, res))
+SCHEMA = {"gateway": "TimeGenerated:datetime client_ip:string host:string method:string uri:string status:int bytes:long user_agent:string referer:string request_id:string banned:string",
+          "waf": "TimeGenerated:datetime client_ip:string request_id:string host:string uri:string messages:dynamic",
+          "decoy": "TimeGenerated:datetime message:string client_ip:string client_ip_source:string decoy_id:string honeytoken:string host:string method:string path:string status:int user_agent:string"}
+(out / "sentinel/tables.json").write_text(arm({}, [{"type": "Microsoft.OperationalInsights/workspaces/tables", "apiVersion": "2022-10-01", "name": f"[concat(parameters('workspace'), '/{tables[k]}')]",
+                                                   "properties": {"plan": "Analytics", "schema": {"name": tables[k], "columns": [dict(zip(("name", "type"), c.split(":"))) for c in v.split()]}}} for k, v in SCHEMA.items()]))
 shutil.copytree(kit / "elk", out / "elk", ignore=shutil.ignore_patterns("__pycache__"))
 (out / "elk/site.json").write_text(json.dumps({"decoys": [r["path"] for r in routes], "thresholds": th, "missing_status": missing, "decoy_accounts": accounts, "scripts": {"foreign": foreign, "own": own}, "ai_services": ai,
                                                "ai_clients": site.get("detection", "ai_clients", []), "decoys_behind_nginx": behind_nginx,

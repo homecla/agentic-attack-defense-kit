@@ -1,0 +1,17 @@
+// name: Decoy, then the application
+// description: A client touched a decoy and then got several answers from the application.
+// severity: High
+// tactics: Reconnaissance,InitialAccess
+// frequency: PT15M
+// period: PT2H
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+let touched = web | where path matches regex @'(?i)@DECOYS@' | summarize first_touch = min(TimeGenerated) by client_ip;
+web
+| where banned == "0" and status < 400 and not(path matches regex @'(?i)@DECOYS@')
+| join kind=inner touched on client_ip
+| where TimeGenerated between (first_touch .. (first_touch + 1h))
+| summarize answers = count(), last_seen = max(TimeGenerated), paths = make_set(path, 20) by client_ip
+| where answers >= @AFTER_DECOY@ and last_seen > ago(20m)

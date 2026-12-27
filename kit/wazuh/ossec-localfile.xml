@@ -1,0 +1,21 @@
+<!-- Add to ossec.conf of the agent that has the logs (or to the shared agent.conf). Correct the paths. The prefix is what the decoders look for. -->
+<localfile>
+  <log_format>syslog</log_format>
+  <location>/var/log/nginx/access.json.log</location>
+  <out_format>kit-web: $(log)</out_format>
+</localfile>
+<localfile>
+  <log_format>syslog</log_format>
+  <location>/var/log/modsecurity/audit.json.log</location>
+  <out_format>kit-web: $(log)</out_format>
+</localfile>
+<localfile>
+  <log_format>syslog</log_format>
+  <location>/var/log/decoy/decoy.log</location>
+  <out_format>kit-decoy: $(log)</out_format>
+</localfile>
+<localfile>
+  <log_format>syslog</log_format>
+  <location>/var/log/kubernetes/audit.log</location>
+  <out_format>kit-audit: $(log)</out_format>
+</localfile>

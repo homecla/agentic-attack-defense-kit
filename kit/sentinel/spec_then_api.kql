@@ -1,0 +1,21 @@
+// name: API description or source map, then the API
+// description: A client read an API description or a source map, and within a minute called the API. Swagger UI and developers do the same.
+// severity: Medium
+// tactics: Discovery
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+let served = web | where banned == "0";
+let spec = served
+    | where status between (200 .. 299) and path matches regex @'(?i)(/(openapi|swagger|api-docs)([^/]*\.(json|ya?ml))?|\.js\.map)$'
+    | project spec_time = TimeGenerated, client_ip;
+served
+| where path matches regex @'(?i)^/((api|rest|graphql)(/|$)|v[0-9]+/)' and not(path matches regex @'(?i)(openapi|swagger|api-docs)')
+| join kind=inner spec on client_ip
+| where TimeGenerated between (spec_time .. (spec_time + 1m))
+| summarize calls = count(), paths = make_set(path, 20) by client_ip, spec_time
+| where calls >= @API_CALLS@
+| summarize calls = max(calls), paths = take_any(paths) by client_ip

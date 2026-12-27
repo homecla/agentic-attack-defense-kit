@@ -1,0 +1,17 @@
+// name: Many numbered records read by one client
+// description: Many records with the same address and another number, in a quarter of an hour. Exports, crawlers and long lists can match.
+// severity: Medium
+// tactics: Collection
+// frequency: PT15M
+// period: PT1H
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+web
+| where banned == "0" and status between (200 .. 299) and not(path matches regex @'(?i)\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|map|pdf)$')
+| extend record = strcat(path, "?", iff(query matches regex @'(?i)(^|&)[a-z_-]*id=[0-9]+(&|$)', query, ""))
+| extend shape = replace_regex(record, @'[0-9]+', "N")
+| where shape != record
+| summarize records = dcount(record, 2), agents = make_set(user_agent, 5) by client_ip, shape, quarter = bin(TimeGenerated, 15m)
+| where records >= @SEQUENTIAL_RECORDS@ and quarter + 16m between (ago(15m) .. now())

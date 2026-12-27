@@ -1,0 +1,14 @@
+// name: Diagnostic page answered to a client
+// description: A page with the environment, the metrics or the memory of a process answered 2xx. A single-page application answers 200 to any path: check the response.
+// severity: Medium
+// tactics: Discovery
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+web
+| where banned != "2" and status between (200 .. 299) and not(path matches regex @'(?i)@DECOYS@')
+| where path matches regex @'(?i)^/(env|metrics|actuator(/(env|configprops|heapdump|threaddump|prometheus))?|heapdump|configprops|debug/(vars|pprof)|server-status|phpinfo\.php)/?$'
+| summarize requests = count(), paths = make_set(path, 20) by client_ip

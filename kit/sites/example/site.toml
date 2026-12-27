@@ -55,4 +55,10 @@ exclude_ips = []                          # your scanners and monitoring
 interval = "5m"
 ai_clients = []                           # host names of servers that use AI services for work: every other one gives an alert. Needs logs of outgoing traffic
 # ai_services = ["api.example-ai.com"]    # replaces the list in tools/build.py
+# [sentinel]                              # names of your tables, if they are not these
+# gateway_table = "KitGateway_CL"
+# waf_table = "KitWaf_CL"
+# decoy_table = "KitDecoy_CL"
+# [splunk]
+# index = "main"
 [detection.override]                      # wins over baseline.json: enumeration_burst = 250, sequential_records = 500

@@ -1,0 +1,14 @@
+// name: Burst of missing paths from one client
+// description: Many different missing or failing paths in an hour. During an outage, a client that opens many pages can match.
+// severity: Medium
+// tactics: Reconnaissance
+// frequency: PT15M
+// period: PT1H
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+web
+| where status in (@MISSING_LIST@)
+| summarize paths = dcount(path, 2), last_seen = max(TimeGenerated), sample = make_set(path, 20) by client_ip
+| where paths >= @ENUMERATION_BURST@ and last_seen > ago(20m)

@@ -1,0 +1,10 @@
+// name: Entra ID sign-in with a decoy account
+// description: Somebody tried a decoy account at the company sign-in, with success or not. Needs SigninLogs.
+// severity: High
+// tactics: CredentialAccess
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+SigninLogs
+| where UserPrincipalName matches regex @'(?i)^(@ACCOUNTS@)(@|$)'
+| summarize attempts = count(), accounts = make_set(UserPrincipalName, 20) by client_ip = IPAddress

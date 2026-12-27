@@ -1,0 +1,16 @@
+// name: SQL injection seen by the WAF
+// description: Several requests matched the SQL injection rules in ten minutes. If the WAF only watches, check what the application answered.
+// severity: High
+// tactics: InitialAccess
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+let waf = @WAF@
+    | where client_ip !in (dynamic([@EXCLUDE@]))
+    | mv-expand message = messages
+    | extend rule = tostring(message.details.ruleId), request = tostring(request_id)
+    | where isnotempty(rule);
+waf
+| where rule startswith "942"
+| summarize requests = dcount(request), rules = make_set(rule) by client_ip
+| where requests >= @WAF_SQLI@

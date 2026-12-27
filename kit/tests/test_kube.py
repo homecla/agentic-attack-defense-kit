@@ -49,7 +49,7 @@ def get(who, ip, path="/"):
 
 
 def main():
-    for f in ("decoys", "elk", "ingress", "rules", "secops", "tools"):
+    for f in ("decoys", "elk", "ingress", "rules", "secops", "sentinel", "splunk", "tools", "wazuh"):
         shutil.copytree(kit / f, root / f)
     s = root / "sites/x"
     (s / "snapshot/files").mkdir(parents=True)

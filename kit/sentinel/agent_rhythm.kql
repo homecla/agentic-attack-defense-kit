@@ -1,0 +1,19 @@
+// name: Client that works like an AI agent
+// description: Bursts of requests with long pauses and almost no Referer, or API descriptions read without any page asset. Never ban on this alone.
+// severity: Low
+// tactics: Reconnaissance
+// frequency: PT15M
+// period: PT1H
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+web
+| extend path = tolower(path)
+| extend asset = path matches regex @'\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|map)$', api = path matches regex @'/(openapi|swagger|api-docs|graphql|graphiql)'
+| extend discovery = iff(api or path in ("/robots.txt", "/sitemap.xml"), path, "")
+| summarize requests = count(), paths = dcount(path, 2), active_seconds = dcount(bin(TimeGenerated, 1s), 2), first_seen = min(TimeGenerated), last_seen = max(TimeGenerated), assets = countif(asset),
+    without_referer = countif(isempty(referer) or referer == "-"), discovery_paths = dcountif(discovery, discovery != "", 2), api_paths = countif(api), agents = make_set(user_agent, 5) by client_ip, quarter = bin(TimeGenerated, 15m)
+| extend span_seconds = datetime_diff("second", last_seen, first_seen)
+| extend pauses = paths >= 10 and active_seconds >= 6 and active_seconds * 2 <= span_seconds and without_referer * 10 > requests * 9, reads_api = discovery_paths >= 3 and api_paths >= 1 and assets == 0
+| where (pauses or reads_api) and quarter + 16m between (ago(15m) .. now())

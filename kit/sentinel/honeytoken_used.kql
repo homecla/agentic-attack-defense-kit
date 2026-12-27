@@ -1,0 +1,10 @@
+// name: Fake secret of a decoy in use
+// description: A client sent a secret that only a decoy shows.
+// severity: High
+// tactics: CredentialAccess
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+@DECOY@
+| where isnotempty(honeytoken) and client_ip !in (dynamic([@EXCLUDE@]))
+| summarize requests = count(), secrets = make_set(honeytoken, 20) by client_ip

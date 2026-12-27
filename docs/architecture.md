@@ -23,6 +23,9 @@ flowchart LR
 | `ingress/` | nginx configuration, and `ban.py`, which keeps the list of clients |
 | `elk/` | Ingest pipelines and detection rules for Elastic Security |
 | `secops/` | The same detections in YARA-L for Google SecOps |
+| `sentinel/` | KQL queries for Microsoft Sentinel. `build.py` makes the ARM template |
+| `splunk/` | A Splunk app with the same searches |
+| `wazuh/` | Decoders and rules for Wazuh 4 |
 | `sites/example/` | Commented settings |
 
 ## The path of a client

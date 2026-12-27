@@ -1,0 +1,15 @@
+// name: Login with a decoy account
+// description: Somebody tried to log in on the site with a name that belongs to nobody.
+// severity: High
+// tactics: CredentialAccess
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+let waf = @WAF@
+    | where client_ip !in (dynamic([@EXCLUDE@]))
+    | mv-expand message = messages
+    | extend rule = tostring(message.details.ruleId), request = tostring(request_id)
+    | where isnotempty(rule);
+waf
+| where rule == "1000020"
+| summarize requests = dcount(request) by client_ip

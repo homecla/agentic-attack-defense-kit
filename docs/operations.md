@@ -80,10 +80,58 @@ To go back, set `mode = "off"` or `enabled = false` for the honeypot, build and 
 
 Before using a name, check that nobody has it: user directory, business applications, former staff, suppliers. Whoever logs in with it is diverted. Use different names for each site, so an alert also tells where the name came from.
 
-## Elastic
+## SIEM
+
+The rules expect the JSON logs of nginx, ModSecurity and the decoy service. In nginx:
+
+```
+log_format kit escape=json '{"time":"$time_iso8601","client_ip":"$remote_addr","host":"$host","method":"$request_method",'
+  '"uri":"$request_uri","status":$status,"bytes":$body_bytes_sent,"duration":$request_time,'
+  '"user_agent":"$http_user_agent","referer":"$http_referer","request_id":"$request_id","banned":"$client_banned"}';
+```
+
+`banned` is 0 for an ordinary client, 1 for a banned one and 2 for one in the honeypot. Keep `time` as the first field.
+
+### Elastic
 
 ```
 ES_URL=... KIBANA_URL=... ES_USER=... ES_PASSWORD=... python3 out/elk/install.py       # --print only shows the rules
 ```
 
 When counting alerts through the API, leave out those with `kibana.alert.building_block_type`: they are the single events of a sequence.
+
+### Microsoft Sentinel
+
+```
+az deployment group create -g GROUP -f out/sentinel/tables.json          -p workspace=WORKSPACE
+az deployment group create -g GROUP -f out/sentinel/analytics-rules.json -p workspace=WORKSPACE enabled=false
+```
+
+Send the logs to the tables with a data collection rule. For nginx and ModSecurity, if each line arrives in `RawData`:
+
+```
+source | extend j = parse_json(RawData) | where isnotempty(j.uri)
+| project TimeGenerated = todatetime(j.time), client_ip = tostring(j.client_ip), host = tostring(j.host), method = tostring(j.method), uri = tostring(j.uri), status = toint(j.status), bytes = tolong(j.bytes),
+    user_agent = tostring(j.user_agent), referer = tostring(j.referer), request_id = tostring(j.request_id), banned = tostring(j.banned)
+
+source | extend t = parse_json(RawData).transaction | where isnotempty(t.client_ip)
+| project TimeGenerated = now(), client_ip = tostring(t.client_ip), request_id = tostring(t.unique_id), host = tostring(t.request.hostname), uri = tostring(t.request.uri), messages = t.messages
+```
+
+Tables with other names go in `[sentinel]` of `site.toml`. Start with `enabled=false` and turn the rules on one at a time. Each rule opens at most one incident a day for a client. A rule whose table does not exist (Entra ID, AKS, DNS) cannot be created: remove it from the template.
+
+### Splunk
+
+Copy `out/splunk` to `$SPLUNK_HOME/etc/apps/agent_defense`, on the search heads and wherever the logs are parsed. The index is in `[splunk]` of `site.toml`, the source types are `kit:gateway`, `kit:waf`, `kit:decoy` and `kit:k8s_audit`. Alerts go to "Triggered Alerts": add your own actions in `local/`. The search for AI services needs the Network Resolution data model, or your own macro `kit_dns`.
+
+### Wazuh 4
+
+1. Copy the files in `out/wazuh/etc/` to `/var/ossec/etc/` on the server.
+2. Add `out/wazuh/ossec-localfile.xml` to the configuration of the agents that have the logs. The prefix that it writes is what the decoders look for.
+3. Check with `/var/ossec/bin/wazuh-analysisd -t`, then restart the manager.
+
+The rules use the ids 110500 to 110621. Those of level 2 only count, and with the default settings they are not written as alerts. High thresholds over a day keep many events in memory: watch the memory of the manager.
+
+### All of them
+
+Decoy accounts, thresholds, excluded addresses and allowed hosts come from `site.toml`. Set the namespace of the decoy Secret by hand, where the files say `REPLACE_DECOY_NAMESPACE`.

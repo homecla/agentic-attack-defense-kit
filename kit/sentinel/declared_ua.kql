@@ -1,0 +1,13 @@
+// name: Client that declares itself as ARTEX
+// description: Compare with the approved assessments. The header proves nothing.
+// severity: Informational
+// tactics: Reconnaissance
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+web
+| where user_agent matches regex @'(?i)^artex-(assessment|health-check|proxy-check)'
+| summarize requests = count(), agents = make_set(user_agent, 5) by client_ip

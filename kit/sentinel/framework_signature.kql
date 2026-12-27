@@ -1,0 +1,15 @@
+// name: Name or marker of an attack framework
+// description: A WAF signature of a known attack framework matched. An unsigned token can also come from a badly made client.
+// severity: Medium
+// tactics: Reconnaissance
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+let waf = @WAF@
+    | where client_ip !in (dynamic([@EXCLUDE@]))
+    | mv-expand message = messages
+    | extend rule = tostring(message.details.ruleId), request = tostring(request_id)
+    | where isnotempty(rule);
+waf
+| where rule in ("1000140", "1000141", "1000142", "1000143", "1000144")
+| summarize requests = dcount(request), rules = make_set(rule) by client_ip

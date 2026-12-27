@@ -25,7 +25,7 @@ def shape(r):
 
 def main():
     root = Path(tempfile.mkdtemp())
-    for f in ("decoys", "elk", "ingress", "rules", "secops", "tools"):
+    for f in ("decoys", "elk", "ingress", "rules", "secops", "sentinel", "splunk", "tools", "wazuh"):
         shutil.copytree(kit / f, root / f)
     # A diagnostic page that the application has: from outside, the decoy answers in its place.
     f = root / "decoys/candidates.json"

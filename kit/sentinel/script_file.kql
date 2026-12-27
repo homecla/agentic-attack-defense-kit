@@ -1,0 +1,14 @@
+// name: Script file where none should be
+// description: A script file that the site does not have answered 2xx: it can be a web shell. Look at the file on the server.
+// severity: High
+// tactics: Persistence
+// frequency: PT5M
+// period: PT10M
+// entity: IP:Address:client_ip
+let web = @GATEWAY@
+    | extend path = tostring(split(uri, "?")[0]), query = iff(uri has "?", substring(uri, indexof(uri, "?") + 1), "")
+    | where client_ip !in (dynamic([@EXCLUDE@]));
+web
+| where banned == "0" and status between (200 .. 299) and not(path matches regex @'(?i)@DECOYS@')
+| where path matches regex @'(?i)^@SCRIPTS@$'
+| summarize requests = count(), paths = make_set(path, 20) by client_ip

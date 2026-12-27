@@ -47,25 +47,36 @@ If you make decoys of diagnostic pages (`"diag": true`), `build.py` leaves out r
 
 ## Detection rules
 
-| Rule | Elastic | SecOps | Typical false positive |
-|---|---|---|---|
-| Decoy path requested | yes | yes | Internet-wide scanners, your own scans |
-| Decoy, then the application | yes | yes | As above |
-| Fake secret of a decoy in use | yes | | None expected |
-| Decoy account in a login | yes | yes | Your own tests |
-| Decoy cloud account in use, decoy Kubernetes Secret read | Secret only | yes | Tools that read every Secret |
-| Burst of missing paths, slow enumeration | yes | yes | Broken links after a release, offices behind one address |
-| Many different paths | yes | | Crawlers |
-| Client that works like an AI agent | yes | partly | Mobile applications, API clients, monitors |
-| API description or source map, then the API | yes | yes | Swagger UI, developers |
-| Many numbered records read by one client | yes | yes | Exports, long lists |
-| SQL injection probes in sequence | yes | yes | Other scanners |
-| SQL injection, or many matches, seen by the WAF | yes | | A name with an apostrophe |
-| Name or marker of an attack framework | yes | yes | Authorised assessments |
-| Invented name in a login | in the row above | yes | Automatic tests of the login |
-| Script file where none should be | yes | yes | Applications that answer 200 to any path |
-| A server calls an AI service | yes | yes | Systems that use one for work |
-| Diagnostic page answered to a client | yes | yes | Monitoring through the public address |
+E = Elastic, G = Google SecOps, M = Microsoft Sentinel, S = Splunk, W = Wazuh 4.
+
+| Rule | E | G | M | S | W | Typical false positive |
+|---|---|---|---|---|---|---|
+| Decoy path requested | yes | yes | yes | yes | yes | Internet-wide scanners, your own scans |
+| Decoy, then the application | yes | yes | yes | yes | yes | As above |
+| Fake secret of a decoy in use | yes | | yes | yes | yes | None expected |
+| Decoy account in a login of the site | yes | yes | yes | yes | yes | Your own tests |
+| Decoy account at the company sign-in | | yes | Entra ID | | | Your own tests |
+| Decoy cloud account in use | | yes | | | | None expected |
+| Decoy Kubernetes Secret read | yes | yes | yes | yes | yes | Tools that read every Secret |
+| Burst of missing paths, slow enumeration | yes | yes | yes | yes | partly | Broken links after a release, offices behind one address |
+| Many different paths | yes | | yes | yes | partly | Crawlers |
+| Client that works like an AI agent | yes | partly | yes | yes | | Mobile applications, API clients, monitors |
+| API description or source map, then the API | yes | yes | yes | yes | yes | Swagger UI, developers |
+| Many numbered records read by one client | yes | yes | yes | yes | partly | Exports, long lists |
+| SQL injection probes in sequence | yes | yes | yes | yes | partly | Other scanners |
+| SQL injection, or many matches, seen by the WAF | yes | | yes | yes | yes | A name with an apostrophe |
+| Name or marker of an attack framework | yes | yes | yes | yes | yes | Authorised assessments |
+| Invented name in a login | in the row above | yes | in the row above | in the row above | in the row above | Automatic tests of the login |
+| Script file where none should be | yes | yes | yes | yes | yes | Applications that answer 200 to any path |
+| A server calls an AI service | yes | yes | yes | yes | yes | Systems that use one for work |
+| Diagnostic page answered to a client | yes | yes | yes | yes | yes | Monitoring through the public address |
+
+What "partly" means:
+
+- **Wazuh, different paths.** Wazuh compares each earlier request with the last one. It does not count unique paths, so a client that asks for a few paths in turn, many times, can match.
+- **Wazuh, numbered records.** Only numbers in the path (`/orders/123`), not in the query (`?id=123`).
+- **Wazuh, SQL probes.** Only in the order quote, minus, double quote.
+- **SecOps, AI agent.** Only the part on API descriptions, not the one on pauses.
 
 Notes:
 

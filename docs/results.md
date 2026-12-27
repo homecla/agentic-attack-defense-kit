@@ -48,6 +48,8 @@ Read these numbers with care:
 | `tests/test_modsecurity.py` | The same requests on a real ModSecurity and on the converted rules give the same matches |
 | `tests/test_proxy.py` | A forged `X-Forwarded-For` does not deceive nginx, the decoys, the logs or the ban list |
 | `tests/test_honeypot.py` | From the decoy to the honeypot to the ban, with real nginx in containers |
+| `tests/test_wazuh.py` | Events of every kind through the rule engine of a real Wazuh 4: which rules fire, and which must not |
+| `tests/test_sentinel.py` | Names, types and syntax of the Sentinel queries, with Microsoft's KQL parser |
 | `tests/test_kube.py` | The same in a temporary Kubernetes cluster (kind), with permissions and failures |
 | `cd decoys && go test ./...` | The decoy service: no secret in the logs, stable answers |
 
@@ -55,4 +57,7 @@ Read these numbers with care:
 
 - Cloud Armor and Alibaba Cloud WAF: the converted rules were checked on a **model of their documentation**, not on the products.
 - Google SecOps: the YARA-L rules have not been compiled.
+- Microsoft Sentinel: Microsoft's own parser accepts the queries, but they have never run on data. The ARM templates have not been deployed.
+- Splunk: only static checks. The searches have never run.
+- Wazuh: tested on the rule engine of 4.14, not on a whole installation. **Wazuh 5 is not supported:** its rules look at one event at a time, in another format.
 - Managed Kubernetes and production traffic.

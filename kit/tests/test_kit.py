@@ -205,7 +205,7 @@ class Proxy(unittest.TestCase):
         """A load balancer can send the decoy paths straight to the decoy: no gateway log, so the decoy log must alert."""
         for behind, place in (("true", 3), ("false", 2)):
             root = Path(tempfile.mkdtemp())
-            for f in ("decoys", "elk", "ingress", "rules", "secops", "tools"):
+            for f in ("decoys", "elk", "ingress", "rules", "secops", "sentinel", "splunk", "tools", "wazuh"):
                 shutil.copytree(kit / f, root / f)
             s = root / "sites/x"; s.mkdir(parents=True)
             (s / "site.toml").write_text(f'name="x"\nhosts=["h"]\nbase_url="http://h"\n[proxy]\nclient_from_right=2\ntrusted=["10.0.0.0/8"]\ndecoys_behind_nginx={behind}\n')
@@ -302,7 +302,7 @@ class Honeypot(unittest.TestCase):
 
     def build(self, extra, paths='[{"path":"/","kind":"exact","from":"t"}]'):
         root = Path(tempfile.mkdtemp())
-        for f in ("decoys", "elk", "ingress", "rules", "secops", "tools"):
+        for f in ("decoys", "elk", "ingress", "rules", "secops", "sentinel", "splunk", "tools", "wazuh"):
             shutil.copytree(kit / f, root / f)
         s = root / "sites/x"; s.mkdir(parents=True)
         (s / "site.toml").write_text('name="x"\nhosts=["h"]\nbase_url="http://h"\n[proxy]\nclient_from_right=0\n' + extra)
@@ -344,6 +344,44 @@ class Honeypot(unittest.TestCase):
             self.assertNotRegex(f.read_text(), r"@[A-Z_]+@", f.name)
         self.assertIn(" page;", (self.build("")[1] / "ingress/ban-map.conf").read_text())
         self.assertIn("unknown", self.build("[detection.override]\nenumeration_brust=1\n")[0].stderr)
+
+    def test_siem_files(self):
+        r, out = self.build('[decoy_accounts]\nnames=["example-user-a"]\n[detection]\nexclude_ips=["192.0.2.7"]\nai_clients=["ml-1"]\n[splunk]\nindex="websites"\n[sentinel]\ngateway_table="Nginx_CL"\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for d in ("wazuh", "sentinel", "splunk"):
+            for f in (out / d).rglob("*.*"):
+                self.assertNotRegex(f.read_text(), r"@[A-Z_]{3,}@", f.name)
+        arm = [x["properties"] | {"id": x["name"]} for x in json.loads((out / "sentinel/analytics-rules.json").read_text())["resources"]]
+        self.assertEqual(len({x["id"] for x in arm}), len(arm))
+        minutes = lambda p: int(re.search(r"\d+", p)[0]) * {"M": 1, "H": 60, "D": 1440}[p[-1]]
+        for x in arm:
+            self.assertTrue(5 <= minutes(x["queryFrequency"]) <= minutes(x["queryPeriod"]) <= 14 * 1440, x["displayName"])
+            self.assertIn(x["severity"], ("High", "Medium", "Low", "Informational"))
+        self.assertTrue(any("Nginx_CL" in x["query"] and '"192.0.2.7"' in x["query"] for x in arm))
+        self.assertIn("example-user-a", next(x["query"] for x in arm if "Entra" in x["displayName"]))
+        import configparser
+        conf = configparser.ConfigParser(interpolation=None, delimiters=("=",), comment_prefixes=("#",)); conf.optionxform = str
+        conf.read([out / "splunk/default/savedsearches.conf", out / "splunk/default/macros.conf"])
+        self.assertIn("index=websites", conf["kit_web"]["definition"])
+        for n in conf.sections():
+            q = conf[n].get("search") or conf[n]["definition"]
+            bare = re.sub(r'"(?:\\.|[^"\\])*"', '""', q)               # without the strings
+            self.assertNotIn('"', bare.replace('""', ""), n)
+            for a, b in ("()", "[]"):
+                self.assertEqual(bare.count(a), bare.count(b), n)
+            self.assertLessEqual(set(re.findall(r"`(\w+)`", q)), set(conf.sections()), n)
+            for x in re.findall(r'match\(\w+, "((?:\\.|[^"\\])*)"\)', q):
+                re.compile(x)
+        # Every rule that all of them can hold is in each of them.
+        have = {"sentinel": " ".join(x["displayName"] for x in arm), "splunk": " ".join(conf.sections()), "wazuh": (out / "wazuh/etc/rules/agent_defense_rules.xml").read_text()}
+        for words in ("Decoy path requested", "Decoy, then the application", "Fake secret of a decoy in use", "Login with a decoy account", "Name or marker of an attack framework", "SQL injection seen by the WAF",
+                      "Many WAF matches", "Diagnostic page answered", "Script file where none should be", "Burst of missing paths", "Slow enumeration of missing paths", "Many different paths", "SQL injection probes in sequence",
+                      "Many numbered records", "Client that declares itself as ARTEX"):
+            for k, text in have.items():
+                self.assertIn(words, text, k)
+        r, out = self.build("")
+        self.assertFalse((out / "sentinel/decoy_account_entra.kql").exists())
+        self.assertNotIn("Entra", (out / "sentinel/analytics-rules.json").read_text())
 
     def test_watch_listens(self):
         import socket, time
@@ -387,7 +425,7 @@ class Honeypot(unittest.TestCase):
 
     def test_one_used_path_drops_the_tree(self):
         root = Path(tempfile.mkdtemp())
-        for f in ("decoys", "elk", "ingress", "rules", "secops", "tools"):
+        for f in ("decoys", "elk", "ingress", "rules", "secops", "sentinel", "splunk", "tools", "wazuh"):
             shutil.copytree(kit / f, root / f)
         s = root / "sites/x"; s.mkdir(parents=True)
         (s / "site.toml").write_text('name="x"\nhosts=["h"]\nbase_url="http://h"\n[proxy]\nclient_from_right=0\n')

@@ -56,7 +56,7 @@ def site(root, proxy):
 def main():
     root = Path(tempfile.mkdtemp())
     for f in kit.iterdir():
-        if f.is_dir() and f.name in ("decoys", "elk", "ingress", "rules", "secops", "tools"):
+        if f.is_dir() and f.name in ("decoys", "elk", "ingress", "rules", "secops", "sentinel", "splunk", "tools", "wazuh"):
             shutil.copytree(f, root / f.name)
     s = site(root, f'client_from_right = 2\ntrusted = ["{IP["lb"]}/32", "{LB_IP}/32"]\n')
     c, bans = root / "c", root / "c/bans"
