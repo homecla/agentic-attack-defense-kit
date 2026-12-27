@@ -231,6 +231,15 @@
     <description>Fake secret of a decoy in use by $(srcip): $(honeytoken)</description>
     <group>kit_decoy,</group>
   </rule>
+  <!-- Most likely one attacker who changes address. Everybody reads the same fake secrets, so it can also be two attackers. -->
+  <rule id="110604" level="14" frequency="2" timeframe="21600">
+    <if_matched_sid>110603</if_matched_sid>
+    <global_frequency />
+    <same_field>honeytoken</same_field>
+    <different_srcip />
+    <description>One fake secret from several addresses: $(honeytoken), now $(srcip)</description>
+    <group>kit_decoy,</group>
+  </rule>
 
   <!-- Kubernetes audit log. Set the namespace that holds only the decoy Secret. -->
   <rule id="110610" level="14">

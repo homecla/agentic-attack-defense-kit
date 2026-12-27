@@ -493,7 +493,7 @@ class Honeypot(unittest.TestCase):
                 re.compile(x)
         # Every rule that all of them can hold is in each of them.
         have = {"sentinel": " ".join(x["displayName"] for x in arm), "splunk": " ".join(conf.sections()), "wazuh": (out / "wazuh/etc/rules/agent_defense_rules.xml").read_text()}
-        for words in ("Decoy path requested", "Decoy, then the application", "Fake secret of a decoy in use", "Login with a decoy account", "Name or marker of an attack framework", "SQL injection seen by the WAF",
+        for words in ("Decoy path requested", "Decoy, then the application", "Fake secret of a decoy in use", "One fake secret from several addresses", "Login with a decoy account", "Name or marker of an attack framework", "SQL injection seen by the WAF",
                       "Many WAF matches", "Diagnostic page answered", "Script file where none should be", "Burst of missing paths", "Slow enumeration of missing paths", "Many different paths", "SQL injection probes in sequence",
                       "Many numbered records", "Client that declares itself as ARTEX"):
             for k, text in have.items():

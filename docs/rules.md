@@ -57,6 +57,7 @@ E = Elastic, G = Google SecOps, M = Microsoft Sentinel, S = Splunk, W = Wazuh 4.
 | Decoy path requested | yes | yes | yes | yes | yes | Internet-wide scanners, your own scans |
 | Decoy, then the application | yes | yes | yes | yes | yes | As above |
 | Fake secret of a decoy in use | yes | | yes | yes | yes | None expected |
+| One fake secret from several addresses | yes | | yes | yes | yes | Two attackers who read the same decoy |
 | Decoy account in a login of the site | yes | yes | yes | yes | yes | Your own tests |
 | Decoy account at the company sign-in | | yes | Entra ID | | | Your own tests |
 | Decoy cloud account in use | | yes | | | | None expected |
@@ -73,6 +74,8 @@ E = Elastic, G = Google SecOps, M = Microsoft Sentinel, S = Splunk, W = Wazuh 4.
 | Script file where none should be | yes | yes | yes | yes | yes | Applications that answer 200 to any path |
 | A server calls an AI service | yes | yes | yes | yes | yes | Systems that use one for work |
 | Diagnostic page answered to a client | yes | yes | yes | yes | yes | Monitoring through the public address |
+
+**One fake secret from several addresses** joins the addresses of an attacker who keeps changing them. It looks back six hours and alerts when a secret reaches 2, 5 and 10 addresses, with the list of addresses (in Wazuh: at each use from another address). Every visitor reads the same fake secrets, so two attackers who read the same decoy can match too. In Elastic, an alert can come twice. Google SecOps does not have it, because the kit does not send it the log of the decoys.
 
 What "partly" means:
 

@@ -80,6 +80,9 @@ def cases(site, th, path):
     yield "decoy log, through nginx", [decoy(a[23], "xff")], "110601", set()
     yield "decoy log, past nginx", [decoy(a[23], "peer")], "110602", set()
     yield "fake secret", [decoy(a[24], "xff", "honeypot_request", honeytoken="settings/db")], "110603", set()
+    yield "one fake secret, two addresses", [decoy(a[26], "xff", "honeypot_request", honeytoken="files/k"), decoy(a[27], "xff", "honeypot_request", honeytoken="files/k")], "110604", set()
+    yield "one fake secret, one address, many times", [decoy(a[28], "xff", "honeypot_request", honeytoken="files/m")] * 6, "110603", {"110604"}
+    yield "two fake secrets, two addresses", [decoy(a[29], "xff", "honeypot_request", honeytoken="files/x"), decoy(a[30], "xff", "honeypot_request", honeytoken="files/y")], "110603", {"110604"}
     yield "honeypot request without a secret", [decoy(a[24], "xff", "honeypot_request")], None, {"110601", "110602", "110603"}
     yield "decoy Secret", ["kit-audit: " + json.dumps({"verb": "get", "user": {"username": "u"}, "objectRef": {"resource": "secrets", "namespace": "REPLACE_DECOY_NAMESPACE"}})], "110610", set()
     yield "another Secret", ["kit-audit: " + json.dumps({"verb": "get", "user": {"username": "u"}, "objectRef": {"resource": "secrets", "namespace": "other"}})], None, {"110610"}

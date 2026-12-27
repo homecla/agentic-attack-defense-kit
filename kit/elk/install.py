@@ -83,6 +83,18 @@ def sequential(n_records):
 | WHERE records >= {n_records} AND judged_at <= NOW() AND judged_at > NOW() - {n} {unit} - 10 seconds'''}
 
 
+def shared_secret():
+    # One alert when a secret reaches 2, 5 and 10 addresses, not one for each new address. "before" is what the previous run saw.
+    # The 30 seconds cover events that arrive late: they can repeat an alert once, and without them one could be lost.
+    n, unit = int(INTERVAL[:-1]), {"m": "minutes", "h": "hours"}[INTERVAL[-1]]
+    steps = " OR ".join(f"(addresses >= {k} AND before < {k})" for k in (2, 5, 10))
+    return {"type": "esql", "language": "esql", "query": f'''FROM logs-decoy-* | WHERE event.dataset == "decoy" AND decoy.honeytoken IS NOT NULL AND decoy.honeytoken != ""{esql_not}
+| STATS first_use = MIN(@timestamp), uses = COUNT(*) BY decoy.honeytoken, source.ip
+| EVAL old = CASE(first_use <= NOW() - {n} {unit} - 30 seconds, 1, 0)
+| STATS addresses = COUNT(*), before = SUM(old), requests = SUM(uses), sources = VALUES(source.ip), newest = MAX(first_use) BY decoy.honeytoken
+| WHERE {steps}'''}
+
+
 def probe(tail):
     # Lucene syntax: & and " are operators, so they are escaped. Triple quotes are raw in ES|QL.
     return r'"""(.*\&)?[^=\&]+=[0-9]+(' + tail + r')(\&.*)?"""'
@@ -107,6 +119,8 @@ rules = [
     # The fake secrets work nowhere else, so nobody has one by chance.
     rule("honeytoken-used", "Fake secret of a decoy in use", 90, "A client sent a secret that only a decoy shows: it reads what it takes and uses it. decoy.honeytoken names it.", "10m",
          type="threshold", language="kuery", index=["logs-decoy-*"], threshold={"field": ["source.ip"], "value": 1}, query=f"event.dataset: decoy and decoy.honeytoken: *{not_ip}"),
+    rule("shared-secret", "One fake secret from several addresses", 95, "The same fake secret came from two or more addresses within six hours: most likely one attacker who changes address. "
+         "Everybody reads the same fake secrets, so it can also be two attackers. sources has the addresses: look at them as one case.", "6h", **shared_secret()),
     rule("sqli-sequence", "SQL injection probes in sequence", 85, "One path got a number followed by a quote, by a minus and by a double quote.", "30m",
          **esql(f'''FROM logs-gateway-* | WHERE event.dataset == "gateway"{esql_not}
 | EVAL probe = CASE(url.query RLIKE {probe("%27|'")}, "quote", url.query RLIKE {probe("-|%2[Dd]")}, "minus", url.query RLIKE {probe('%22')}, "dquote", NULL)
