@@ -59,6 +59,8 @@ Offices, VPNs and mobile networks share one address. So a scan moves only the cl
 - `ban.py remove 203.0.113.9` frees everybody there, `203.0.113.9#17` only that client. `by = "ip"` ignores the print.
 - Two clients of one address share a number once in 256 times. Two people with the same browser have the same print, and are moved together.
 - A User-Agent is easy to change, a TLS print much less.
+- **What it costs.** An attacker who scans with one tool and reads existing pages with another keeps the second one on the real site, until it touches a decoy or goes over a limit itself. A TLS print does not change this: two tools have two prints. In a test, the scanner was diverted within seconds, and all 60 requests of the second tool reached the real site.
+- **Which one to choose.** Keep `by = "print"` when your users share addresses. Use `by = "ip"` for internal sites, or when you know the few addresses that connect: a scan then moves the whole address at once.
 
 ## Ban list
 
