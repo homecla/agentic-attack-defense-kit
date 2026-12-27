@@ -52,7 +52,9 @@ def main():
     a = p.parse_args()
     site = Site(a.site)
     base, include = site.cfg["base_url"], set(site.get("honeypot", "include", []))
-    known = [r["path"] for r in (site.load("paths.json") or []) + (site.load("observed.json") or []) if r["kind"] in ("exact", "route") and "{}" not in r["path"]]
+    used = [r["path"] for r in (site.load("paths.json") or []) + (site.load("observed.json") or []) if r["kind"] in ("exact", "route")]
+    known = [q for q in used if "{}" not in q]
+    params = [q.split("{}")[0] for q in used if "{}" in q and q.split("{}")[0].endswith("/")]      # /page/{}: an unknown page can answer in its own way
     decoys = {r["path"] for r in json.loads((site.dir.parents[1] / "decoys/candidates.json").read_text())["routes"]}
     tmp = site.dir / "snapshot.new"
     shutil.rmtree(tmp, ignore_errors=True); (tmp / "files").mkdir(parents=True)
@@ -75,8 +77,8 @@ def main():
 
     for host in site.cfg["hosts"]:
         pages, missing, skipped, warn = {}, [], {}, []
-        # What an unknown path answers, at the root and under each first folder in use.
-        tops = list(dict.fromkeys(["/", "/api/"] + ["/" + q.split("/")[1] + "/" for q in known if q.count("/") > 1]))[:14]
+        # What an unknown path answers: at the root, under each first folder in use, and where a route takes a parameter.
+        tops = list(dict.fromkeys(["/", "/api/"] + ["/" + q.split("/")[1] + "/" for q in known if q.count("/") > 1] + params))[:20]
         unknown = set()
         for top in tops:
             path = top + secrets.token_hex(6)

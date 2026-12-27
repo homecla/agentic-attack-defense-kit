@@ -19,6 +19,10 @@ With --listen, watch and controller also get what scan-log.conf of nginx sends: 
 diverted), and scans: many missing paths, many refusals of the WAF, or many different pages in a few seconds, from one client.
 --scan observe only writes "would_divert". The pages have a mode of their own, --fast-mode: a crawler or an office can match.
 
+Many people can share one address (an office, a mobile network). A scan moves only the client with that address AND that print: a number
+from 1 to 256 that nginx makes from the User-Agent, or from the TLS print that your load balancer sends (ban-map.conf). It is written
+203.0.113.9#17. Too much from several prints of one address, --whole-ip, or a sure sign (decoy, fake secret, decoy account): the whole address.
+
 --dir needs allowlist.txt and proxies.txt (from tools/build.py). Banning a proxy would ban all its users.
 """
 import argparse
@@ -41,16 +45,29 @@ from pathlib import Path
 
 MAX_HOURS = 24 * 7
 MAX_ENTRIES = 4000        # a ConfigMap holds 1 MiB
+PRINTS = 256              # as split_clients in ban-map.conf
 MAX_AGE = 600             # a restart reads old log lines again: older touches are history
 iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
 
 
-# ---- the list: {network: {"until", "reason", "then_ban" (in the honeypot now) or "removed"}} ----
+# ---- the list: {network or network#print: {"until", "reason", "then_ban" (in the honeypot now) or "removed"}} ----
 def network(text):
     net = ipaddress.ip_network(text.strip(), strict=False)
     if net.prefixlen < (24 if net.version == 4 else 48):
         raise ValueError(f"{net} is too wide: at most a /24 (IPv4) or a /48 (IPv6)")
     return net
+
+
+def split(text):
+    """"203.0.113.9#17" -> (network, "17"); without a print, ""."""
+    net, sep, pr = str(text).strip().partition("#")
+    if sep and not (re.fullmatch(r"[1-9][0-9]{0,2}", pr) and int(pr) <= PRINTS):
+        raise ValueError(f"the print after # is a number from 1 to {PRINTS}")
+    return network(net), pr
+
+
+def join(net, pr):
+    return f"{net}#{pr}" if pr else str(net)
 
 
 def overlaps(net, nets):
@@ -75,16 +92,17 @@ def expire(bans, never, now):
         v = dict(v)
         if v["until"] <= now and v.get("then_ban"):
             v["until"] += v.pop("then_ban") * 3600
-        if v["until"] > now and not overlaps(network(k), never):
+        if v["until"] > now and not overlaps(split(k)[0], never):
             out[k] = v
     return out
 
 
-def covered(bans, net, now, touched=None):
+def covered(bans, net, pr, now, touched=None):
     """Nothing to do for this client? A second touch must not make the visit longer, nor turn a ban into a visit."""
     for k, v in bans.items():
-        n = ipaddress.ip_network(k)
-        if n.version == net.version and net.subnet_of(n):
+        n, p = split(k)
+        # What holds for the whole address holds for each print; what holds for one print says nothing about the address.
+        if n.version == net.version and net.subnet_of(n) and p in ("", pr):
             if mode(v) == "removed":
                 if touched is not None and touched <= v["removed"]:
                     return True       # an analyst let this client go after that touch
@@ -97,7 +115,7 @@ def change(bans, args, never, now):
     """The list after one command."""
     bans = expire(bans, sum(never.values(), []), now)
     if args.cmd in ("add", "divert"):
-        net = network(args.net)
+        net, pr = split(args.net)
         if not 0 < args.hours <= MAX_HOURS:
             raise ValueError(f"--hours must be above 0 and at most {MAX_HOURS}")
         for what, nets in never.items():
@@ -109,23 +127,42 @@ def change(bans, args, never, now):
                 raise ValueError(f"--then-ban must be between 0 and {MAX_HOURS}")
             new["then_ban"] = args.then_ban
         if getattr(args, "auto", False) or args.cmd == "divert":
-            if covered(bans, net, now, getattr(args, "touched", None)):
+            if covered(bans, net, pr, now, getattr(args, "touched", None)):
                 return bans
-        if len(bans) >= MAX_ENTRIES and str(net) not in bans:
+        if not pr:                       # the whole address: its single prints add nothing
+            bans = {k: v for k, v in bans.items() if not (split(k)[1] and split(k)[0] == net)}
+        if len(bans) >= MAX_ENTRIES and join(net, pr) not in bans:
             raise ValueError(f"the list is full ({MAX_ENTRIES}): this looks like an attack from many addresses, use the cloud WAF")
-        bans[str(net)] = new
+        bans[join(net, pr)] = new
     elif args.cmd == "remove":
-        net = str(network(args.net))
-        if net not in bans or mode(bans[net]) == "removed":
+        net, pr = split(args.net)
+        # Without a print, everybody with that address goes free.
+        mine = [k for k in bans if (split(k)[0] == net and (not pr or split(k)[1] == pr)) and mode(bans[k]) != "removed"]
+        if not mine:
             raise ValueError(f"{args.net} is not banned")
+        for k in mine:
+            del bans[k]
         # Remembered for a while, or the old log lines would bring the client back.
-        bans[net] = {"until": now + 2 * MAX_AGE, "removed": now, "reason": "removed by hand"}
+        bans[join(net, pr)] = {"until": now + 2 * MAX_AGE, "removed": now, "reason": "removed by hand"}
     return dict(sorted(bans.items()))
 
 
 def render(bans):
-    """For the geo{} block of nginx. Every key passes through network(): nothing else gets into the configuration."""
-    return "".join(f"{network(k)} {2 if mode(v) == 'honeypot' else 1};\n" for k, v in bans.items() if mode(v) != "removed")
+    """For the geo{} block of nginx: "NET 2;" for a whole address, "NET p,17=2,45=1,;" for some of its prints.
+    Every key passes through split(): nothing else gets into the configuration."""
+    whole, prints = {}, {}
+    for k, v in bans.items():
+        if mode(v) != "removed":
+            net, pr = split(k)
+            state = 2 if mode(v) == "honeypot" else 1
+            if pr:
+                prints.setdefault(net, {})[int(pr)] = state
+            else:
+                whole[net] = state
+    # geo takes the narrowest network: one print inside a banned network would open the door to all the others.
+    lines = {n: f"{s}" for n, s in whole.items()}
+    lines.update({n: "p," + "".join(f"{p}={s}," for p, s in sorted(ps.items())) for n, ps in prints.items() if not any(n.version == w.version and n.subnet_of(w) for w in whole)})
+    return "".join(f"{n} {s};\n" for n, s in sorted(lines.items(), key=lambda x: str(x[0])))
 
 
 def write(path, text):
@@ -188,7 +225,8 @@ class Scan:
     """Counts for each client. All in memory and with a limit: a restart starts again from zero."""
     CLIENTS = 20000
 
-    def __init__(self, mode, missing, missing_window, blocked, blocked_window, fast=0, fast_window=10, fast_mode="observe"):
+    def __init__(self, mode, missing, missing_window, blocked, blocked_window, fast=0, fast_window=10, fast_mode="observe", by="print", whole_ip=3):
+        self.by, self.whole = by, whole_ip
         self.limits = {"missing": (missing, missing_window), "blocked": (blocked, blocked_window), "page": (fast, fast_window)}
         self.modes = {"missing": mode, "blocked": mode, "page": "off" if mode == "off" or fast <= 0 else fast_mode}
         self.seen = {k: OrderedDict() for k in self.limits}       # one list each: many visitors must not push the scanners out
@@ -198,7 +236,9 @@ class Scan:
         """(network, reason, act now?) when a client is over a limit, else None."""
         try:
             kind, ip, path = line[line.index("kit-scan ") + 9:].split(" ", 2)
+            ip, _, pr = ip.partition("#")                   # an nginx with the old files sends no print
             net = client(ipaddress.ip_address(ip))
+            who = join(*split(join(net, pr if self.by == "print" else "")))
         except ValueError:
             return None
         if kind in SURE:
@@ -206,14 +246,18 @@ class Scan:
         path = path.split("?")[0].strip()[:200]
         # A missing or refused path is also a path that this client asked for.
         kinds = [kind] if kind == "page" or ASSET.search(path) else [kind, "page"]
-        hits = [h for k in kinds if (h := self.count(k, net, path, now))]
-        return max(hits, key=lambda h: h[2], default=None)
+        hits = [h for k in kinds if (h := self.count(k, who, path, now))]
+        # Who changes the User-Agent at each request has many prints: then all of them together count, with a higher limit.
+        if who != net and self.whole:
+            hits = [h for k in kinds if (h := self.count(k, net, path, now, self.whole))] + hits
+        return max(hits, key=lambda h: h[2], default=None)       # the first of the equals: the whole address
 
-    def count(self, kind, net, path, now):
+    def count(self, kind, net, path, now, times=1):
         mode = self.modes.get(kind, "off")
         if mode == "off":
             return None
         limit, window = self.limits[kind]
+        limit *= times
         seen = self.seen[kind]
         mine = seen.setdefault(net, OrderedDict())
         seen.move_to_end(net)
@@ -228,7 +272,7 @@ class Scan:
         if len(mine) < limit:
             return None
         del seen[net]
-        reason = f"scan: {limit} {WHAT[kind]} within {window} s"
+        reason = f"scan: {limit} {WHAT[kind]} within {window} s" + (", from several clients of this address" if times > 1 else "")
         if mode == "observe":
             if now - self.told.get((net, kind), -1e9) < 3600:
                 return None                  # once an hour is enough
@@ -257,7 +301,7 @@ def listen(address, lines):
 def follow(lines, store, args, done, idle=lambda: None, wait=5):
     """lines: a queue of log lines, None = the end. One touch is enough: nothing links to the decoys."""
     last = 0
-    scan = Scan(args.scan, args.missing, args.missing_window, args.blocked, args.blocked_window, args.fast, args.fast_window, args.fast_mode)
+    scan = Scan(args.scan, args.missing, args.missing_window, args.blocked, args.blocked_window, args.fast, args.fast_window, args.fast_mode, args.scan_by, args.whole_ip)
     if args.listen:
         listen(args.listen, lines)
     def run(**kw):
@@ -280,11 +324,11 @@ def follow(lines, store, args, done, idle=lambda: None, wait=5):
             hit = scan.hit(line[1], time.time())
             if hit and not hit[2]:
                 try:
-                    safe = any(overlaps(network(hit[0]), nets) for nets in lists(store.dir).values())
+                    safe = any(overlaps(split(hit[0])[0], nets) for nets in lists(store.dir).values())
                 except (OSError, ValueError):
                     safe = False
                 if not safe:
-                    say("NOTICE", "would_divert", client=hit[0], reason=hit[1])
+                    say("NOTICE", "would_divert", **who(hit[0]), reason=hit[1])
                 continue
             hit = hit and (*hit[:2], time.time())
         else:
@@ -301,15 +345,23 @@ def say(severity, message, **kw):
     print(json.dumps({"severity": severity, "message": message, "time": iso(time.time()), **kw}), flush=True)
 
 
+def who(k):
+    """For the log: the address alone in "client", so that a SIEM can compare it, and the print next to it."""
+    net, pr = split(k)
+    return {"client": str(net), **({"print": int(pr)} if pr else {})}
+
+
 def say_changes(old, new):
     """One JSON line for each change, whoever made it: the SIEM reads these."""
     words = {"honeypot": "client_diverted", "ban": "client_banned", "removed": "client_released"}
     for k in sorted({*old, *new}):
         a, b = old.get(k), new.get(k)
         if b and (not a or (mode(a), a["until"]) != (mode(b), b["until"])):   # released and diverted again between two looks: said too
-            say("WARNING", words[mode(b)], client=k, until=iso(b["until"]), reason=b["reason"])
+            say("WARNING", words[mode(b)], **who(k), until=iso(b["until"]), reason=b["reason"])
         elif a and not b and mode(a) != "removed":
-            say("INFO", "client_released", client=k, reason="expired")
+            net, pr = split(k)
+            if not (pr and str(net) in new):       # the whole address has a line of its own
+                say("INFO", "client_released", **who(k), reason="expired")
 
 
 def watch(args, store):
@@ -356,6 +408,8 @@ def main(argv=None, now=None):
         c.add_argument("--missing-window", type=int, default=3600, metavar="SECONDS")
         c.add_argument("--blocked", type=int, default=30, help="requests of one client refused by the WAF in nginx")
         c.add_argument("--blocked-window", type=int, default=600, metavar="SECONDS")
+        c.add_argument("--scan-by", choices=("print", "ip"), default="print", help="who a scan moves: the address with its print, or the whole address")
+        c.add_argument("--whole-ip", type=int, default=3, metavar="TIMES", help="the whole address when all its prints together reach the limits this many times over; 0 = never")
         c.add_argument("--fast", type=int, default=60, help="different pages from one client in a few seconds, found or not; 0 = off")
         c.add_argument("--fast-window", type=int, default=10, metavar="SECONDS")
         c.add_argument("--fast-mode", choices=("off", "observe", "divert"), default="observe", help="for --fast only")

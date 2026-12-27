@@ -168,18 +168,32 @@ f.write_text(re.sub(r"location ~\* \S+ \{", lambda m: f"location ~* {rx} {{", f.
 if not honeypot:                # without it, 2 is a ban like 1: never an open door
     f = out / "ingress/ban-server.conf"
     f.write_text(re.sub(r"# @HONEYPOT-BEGIN@.*?# @HONEYPOT-END@\n", "", f.read_text(), flags=re.S))
-scan = {"mode": "observe", "missing": th["enumeration_burst"], "blocked": 30, "fast": 60, "fast_mode": "observe", **site.cfg.get("scan", {})}
+scan = {"by": "print", "whole_ip": 3, "mode": "observe", "missing": th["enumeration_burst"], "blocked": 30, "fast": 60, "fast_mode": "observe", **site.cfg.get("scan", {})}
 if scan["mode"] not in ("off", "observe", "divert"):
     sys.exit("[scan] mode must be off, observe or divert")
 if scan["fast_mode"] not in ("off", "observe", "divert"):
     sys.exit("[scan] fast_mode must be off, observe or divert")
+if scan["by"] not in ("print", "ip"):
+    sys.exit("[scan] by must be print or ip")
+if type(scan["whole_ip"]) is not int or scan["whole_ip"] < 0 or scan["whole_ip"] == 1:
+    sys.exit("[scan] whole_ip must be 0 (never) or at least 2")
+# Behind a load balancer nginx sees the TLS of the load balancer: only a header written by it can carry the print of the client.
+tls = site.get("proxy", "tls_print_header", "")
+if tls and not re.fullmatch(r"[A-Za-z0-9-]{3,60}", tls):
+    sys.exit("[proxy] tls_print_header must be the name of a header")
+if tls and not trusted:
+    sys.exit("[proxy] tls_print_header needs a load balancer in trusted: without one the client writes that header")
+by_protocol = site.get("proxy", "client_address") == "proxy_protocol"
+if by_protocol and not behind_nginx:
+    sys.exit("[proxy] with proxy_protocol the decoys must be behind nginx: they read only X-Forwarded-For")
+print_of = "$http_" + tls.lower().replace("-", "_") if tls else "$http_user_agent"
 fast_on = scan["fast"] > 0 and "off" not in (scan["mode"], scan["fast_mode"])
 f = out / "ingress/scan-log.conf"
 f.write_text(f.read_text().replace("@SCAN_SERVER@", scan.get("server", f"ban-controller.{site.get('ban', 'namespace', 'ingress-nginx')}.svc.cluster.local:5514")))
 f = out / "ingress/ban-map.conf"
-f.write_text(f.read_text().replace("@MISSING@", "|".join(map(str, missing))).replace("# @ACCOUNTS@", f'"~*{account_rx}" 1;' if accounts else "# none")
-             .replace("# @REALIP@", "\n".join([f"set_real_ip_from {t};" for t in trusted] + ["real_ip_header X-Forwarded-For;", "real_ip_recursive on;"])
-                                   if from_right else "# The clients connect directly: X-Forwarded-For is not read."))
+f.write_text(f.read_text().replace("@PRINT@", print_of).replace("@PRINTS@", "".join(f"    0.39% {i};\n" for i in range(1, 256))).replace("@MISSING@", "|".join(map(str, missing))).replace("# @ACCOUNTS@", f'"~*{account_rx}" 1;' if accounts else "# none")
+             .replace("# @REALIP@", "\n".join([f"set_real_ip_from {t};" for t in trusted] + (["real_ip_header proxy_protocol;"] if by_protocol else ["real_ip_header X-Forwarded-For;", "real_ip_recursive on;"]))
+                                   if trusted else "# The clients connect directly: X-Forwarded-For is not read."))
 if not fast_on:                 # no packet for each page, when nobody counts them
     f.write_text(re.sub(r"\n[^\n]*# @FAST@", "", f.read_text()))
 f.write_text(re.sub(r" +# @FAST@", "", f.read_text()))
@@ -189,7 +203,7 @@ f.write_text(re.sub(r" +# @FAST@", "", f.read_text()))
 values = {"NAMESPACE": site.get("ban", "namespace", "ingress-nginx"), "DEPLOYMENT": site.get("ban", "deployment", "REPLACE_DEPLOYMENT"),
           "SERVICE_ACCOUNT": site.get("ban", "service_account", "default"), "CONTAINER": site.get("ban", "container", "nginx"), "UID": site.get("ban", "nginx_uid", 101),
           "HOURS": site.get("honeypot", "hours", 1) if honeypot else 0, "THEN_BAN": site.get("ban", "hours", 12),
-          "SCAN": scan["mode"], "SCAN_MISSING": scan["missing"], "SCAN_BLOCKED": scan["blocked"], "SCAN_FAST": scan["fast"], "SCAN_FAST_MODE": scan["fast_mode"]}
+          "SCAN": scan["mode"], "SCAN_MISSING": scan["missing"], "SCAN_BLOCKED": scan["blocked"], "SCAN_FAST": scan["fast"], "SCAN_FAST_MODE": scan["fast_mode"], "SCAN_BY": scan["by"], "SCAN_WHOLE_IP": scan["whole_ip"]}
 for f in (out / "ingress/kustomization.yaml", *(out / "ingress/k8s").iterdir()):
     f.write_text(re.sub(r"@([A-Z_]+)@", lambda m: str(values[m[1]]), f.read_text()))
 shutil.copytree(kit / "secops", out / "secops")

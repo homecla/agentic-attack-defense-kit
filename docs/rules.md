@@ -10,7 +10,7 @@ The numbers in the files are examples. "Watch" means that the rule never blocks.
 | Fake secret in a header or in the query | Diverted from that first request: the application never sees it |
 | Fake secret in a body | That request passes, the next ones are diverted |
 | Decoy account in a login | That request passes, the next ones are diverted |
-| Many different missing paths, or many refusals of the WAF in nginx | `[scan] mode`: a `would_divert` line, or diverted |
+| Many different missing paths, or many refusals of the WAF in nginx | `[scan] mode`: a `would_divert` line, or diverted. Only the client with that address and that print, see [operations](operations.md#many-people-behind-one-address) |
 | Many different pages in a few seconds | `fast_mode`, a separate setting that starts in observe mode |
 
 Without the honeypot, the ban takes the place of the diversion.

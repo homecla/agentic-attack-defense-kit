@@ -63,7 +63,7 @@ spec:
       containers:
         - name: ban
           image: ban
-          args: [controller, --hours, "@HOURS@", --then-ban, "@THEN_BAN@", --listen, "0.0.0.0:5514", --scan, "@SCAN@", --missing, "@SCAN_MISSING@", --blocked, "@SCAN_BLOCKED@", --fast, "@SCAN_FAST@", --fast-mode, "@SCAN_FAST_MODE@"]
+          args: [controller, --hours, "@HOURS@", --then-ban, "@THEN_BAN@", --listen, "0.0.0.0:5514", --scan, "@SCAN@", --missing, "@SCAN_MISSING@", --blocked, "@SCAN_BLOCKED@", --fast, "@SCAN_FAST@", --fast-mode, "@SCAN_FAST_MODE@", --scan-by, "@SCAN_BY@", --whole-ip, "@SCAN_WHOLE_IP@"]
           ports: [{name: scan, containerPort: 5514, protocol: UDP}]
           env:
             - {name: BAN_CONFIGMAP, value: "@NAMESPACE@/client-bans"}

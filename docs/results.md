@@ -46,7 +46,7 @@ Read these numbers with care:
 |---|---|
 | `tests/test_kit.py` | Generator, converter, log parsing, thresholds, ban list |
 | `tests/test_modsecurity.py` | The same requests on a real ModSecurity and on the converted rules give the same matches |
-| `tests/test_proxy.py` | A forged `X-Forwarded-For` does not deceive nginx, the decoys, the logs or the ban list |
+| `tests/test_proxy.py` | A forged `X-Forwarded-For` does not deceive nginx, the decoys, the logs or the ban list. Two clients behind one address, TLS prints and the PROXY protocol |
 | `tests/test_honeypot.py` | From the decoy to the honeypot to the ban, with real nginx in containers |
 | `tests/test_wazuh.py` | Events of every kind through the rule engine of a real Wazuh 4: which rules fire, and which must not |
 | `tests/test_sentinel.py` | Names, types and syntax of the Sentinel queries, with Microsoft's KQL parser |

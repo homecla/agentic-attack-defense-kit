@@ -346,6 +346,58 @@ class Honeypot(unittest.TestCase):
         feed(s, [("missing", f"10.0.{i >> 8}.{i & 255}", "/x") for i in range(1000)])
         self.assertEqual(len(s.seen["missing"]), 10)
 
+    def test_scan_by_print(self):
+        """One address, many people: only the one who scans is moved, and a new User-Agent at each request does not help."""
+        sys.path.insert(0, str(kit / "ingress"))
+        import ban
+        new = lambda **k: ban.Scan("divert", 5, 3600, 3, 600, **k)
+        feed = lambda s, items: [h[:2] for i, (pr, path) in enumerate(items) if (h := s.hit(f"kit-scan missing 9.9.9.1#{pr} {path}", i))]
+        one = [(17, f"/x{i}") for i in range(5)]
+        self.assertEqual(feed(new(), one), [("9.9.9.1/32#17", "scan: 5 missing paths within 3600 s")])
+        self.assertEqual(feed(new(), [(p, f"/{p}/{i}") for p in (17, 45) for i in range(4)]), [])                   # two people, neither over the limit
+        many = "scan: 15 missing paths within 3600 s, from several clients of this address"
+        self.assertEqual(feed(new(), [(i % 200 + 1, f"/x{i}") for i in range(15)]), [("9.9.9.1/32", many)])
+        self.assertEqual(feed(new(whole_ip=0), [(i % 200 + 1, f"/x{i}") for i in range(100)]), [])
+        self.assertEqual(feed(new(by="ip"), one), [("9.9.9.1/32", "scan: 5 missing paths within 3600 s")])
+        self.assertEqual(new().hit("kit-scan secret 9.9.9.1#17 /login", 0), ("9.9.9.1/32", "fake secret in a body", True))   # a sure sign: the whole address
+        for bad in ("0", "257", "17;", "x", "-1", "٣"):
+            self.assertIsNone(new().hit(f"kit-scan secret 9.9.9.1#{bad} /", 0), bad)
+
+    def test_list_with_prints(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "allowlist.txt").write_text("198.51.100.0/24\n"); (d / "proxies.txt").write_text("10.0.0.0/8\n")
+        go = lambda now, net, cmd="divert", *a: self.ban(d, now, cmd, net, *{"remove": [], "add": ["--reason", "t"], "divert": ["--reason", "t", "--hours", "2", "--then-ban", "24"]}[cmd], *a)
+        self.assertEqual(go(0, "9.9.9.9#17"), (0, "9.9.9.9/32 p,17=2,;\n"))
+        self.assertEqual(go(60, "9.9.9.9#45")[1], "9.9.9.9/32 p,17=2,45=2,;\n")
+        self.assertEqual(self.ban(d, 7230, "render")[1], "9.9.9.9/32 p,17=1,45=2,;\n")            # each one has its own time
+        self.assertEqual(go(7240, "9.9.9.9#45", "remove")[1], "9.9.9.9/32 p,17=1,;\n")
+        self.assertEqual(go(7250, "9.9.9.9")[1], "9.9.9.9/32 2;\n")                              # the whole address
+        self.assertEqual(go(7260, "9.9.9.9#17")[1], "9.9.9.9/32 2;\n")                           # already covered
+        self.assertEqual(go(7270, "9.9.9.9", "remove")[1], "")
+        go(8000, "9.9.9.9#17"); self.assertEqual(go(8001, "9.9.9.9", "remove")[1], "")            # without a print: everybody there
+        go(9000, "9.9.8.7#17")
+        # A print inside a banned network must not open the door to the other prints: geo takes the narrowest network.
+        self.assertEqual(go(9001, "9.9.8.0/24", "add")[1], "9.9.8.0/24 1;\n")
+        for bad in ("9.9.9.9#0", "9.9.9.9#257", "9.9.9.9#1;", "9.9.9.9#", "198.51.100.7#17", "10.1.1.1#17"):
+            self.assertEqual(go(9002, bad)[0], 1, bad)
+
+    def test_load_balancer_settings(self):
+        lb = 'trusted=["192.0.2.0/24"]\n'
+        r, out = self.build("")
+        self.assertIn('split_clients "$http_user_agent" $client_print {', (out / "ingress/ban-map.conf").read_text())
+        self.assertIn('--scan-by, "print", --whole-ip, "3"]', (out / "ingress/k8s/ban-controller.yaml").read_text())
+        r, out = self.build('client_address="proxy_protocol"\n' + lb)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t = (out / "ingress/ban-map.conf").read_text()
+        self.assertTrue("real_ip_header proxy_protocol;" in t and "X-Forwarded-For;" not in t and "set_real_ip_from 192.0.2.0/24;" in t)
+        self.assertEqual((out / "ingress/proxies.txt").read_text().splitlines()[1:], ["192.0.2.0/24"])
+        self.assertEqual(json.loads((out / "decoys/decoys.json").read_text())["xff_from_right"], 1)
+        r, out = self.build('client_address="proxy_protocol"\ntls_print_header="X-Client-JA4"\n' + lb)
+        self.assertIn('split_clients "$http_x_client_ja4" $client_print {', (out / "ingress/ban-map.conf").read_text())
+        for bad in ('client_address="proxy_protocol"\n', 'client_address="x"\n', 'tls_print_header="X-JA4"\n',              # without a load balancer the client writes the header
+                    'client_address="proxy_protocol"\ntls_print_header="X;"\n' + lb, '[scan]\nby="x"\n', '[scan]\nwhole_ip=1\n'):
+            self.assertNotEqual(self.build(bad)[0].returncode, 0, bad)
+
     def test_fast_and_accounts(self):
         sys.path.insert(0, str(kit / "ingress"))
         import ban

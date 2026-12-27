@@ -37,9 +37,9 @@ def start(n, *args, entry="nginx"):
     run(ENGINE, "run", "-d", "--name", name(n), "--network", NET, "--ip", IP[n], *args[0], "--entrypoint", entry, IMAGE, *args[1:])
 
 
-def get(who, path, to="lb", forged=None):
+def get(who, path, to="lb", forged=None, ua="Browser/1.0", port=80, extra=()):
     """Status and headers, asked by the container `who`."""
-    r = run(ENGINE, "exec", name(who), "curl", "-s", "-o", "/dev/null", "-D", "-", "-H", "Host: app.example.com", *(["-H", f"X-Forwarded-For: {forged}"] if forged else []), f"http://{IP[to]}{path}")
+    r = run(ENGINE, "exec", name(who), "curl", "-s", "-o", "/dev/null", "-D", "-", "-H", "Host: app.example.com", "-A", ua, *(x for h in extra for x in ("-H", h)), *(["-H", f"X-Forwarded-For: {forged}"] if forged else []), f"http://{IP[to]}:{port}{path}")
     return int(r.stdout.split()[1]), r.stdout
 
 
@@ -70,17 +70,21 @@ def main():
     (c / "gw.conf").write_text("""events {}
 http {
   log_format test '$remote_addr|$realip_remote_addr|$http_x_forwarded_for|$time_iso8601|$host|$request_method|$request_uri|$status';
-  access_log /dev/stdout test;
+  log_format print 'PRINT $remote_addr $client_print $request_uri';
+  access_log /dev/stdout test; access_log /dev/stdout print;
   include /c/ban-map.conf;
-  server { listen 80; include /c/ban-server.conf; include /c/decoy-locations.conf; location / { root /usr/share/nginx/html; try_files /index.html =404; } }
+  server { listen 80; listen 82 proxy_protocol; include /c/ban-server.conf; include /c/decoy-locations.conf; location / { root /usr/share/nginx/html; try_files /index.html =404; } }
 }
 """)
+    # Port 80 and 81: the same load balancer with two TLS clients behind the same address. 82: a TCP load balancer.
     (c / "lb.conf").write_text("""events {}
+stream { server { listen 82; proxy_pass %s:82; proxy_protocol on; } }
 http {
+  map $server_port $ja4 { 80 t13d1516h2_browser; 81 t13i1909h1_tool; }
   map $http_x_forwarded_for $sent { "" ""; default "$http_x_forwarded_for,"; }
-  server { listen 80; location / { proxy_pass http://%s; proxy_set_header Host $host; proxy_set_header X-Forwarded-For "$sent$remote_addr,%s"; } }
+  server { listen 80; listen 81; location / { proxy_pass http://%s; proxy_set_header Host $host; proxy_set_header X-Client-JA4 $ja4; proxy_set_header X-Forwarded-For "$sent$remote_addr,%s"; } }
 }
-""" % (IP["gw"], LB_IP))
+""" % (IP["gw"], IP["gw"], LB_IP))
     arch = run(ENGINE, "info", "--format", "{{.Host.Arch}}").stdout.strip()
     subprocess.run(["go", "build", "-o", str(c / "decoy"), "."], cwd=s / "out/decoys", check=True, env={**os.environ, "GOOS": "linux", "GOARCH": arch, "CGO_ENABLED": "0"})
     shutil.copy(s / "out/decoys/decoys.json", c)
@@ -134,6 +138,44 @@ http {
         is_("banned, passing for the victim", get("attacker", "/", forged=IP["victim"])[0], 429)
         is_("banned, past the load balancer", get("attacker", "/", to="gw", forged=IP["victim"])[0], 429)
         is_("the ordinary client still gets the page", get("victim", "/")[0], 200)
+
+        # Many people behind one address, and all of it behind the load balancer.
+        def reload():
+            run(ENGINE, "exec", name("gw"), "nginx", "-c", "/c/gw.conf", "-s", "reload"); time.sleep(1)
+        def seen_as(path):
+            time.sleep(.4)
+            return next(tuple(l.split()[1:3]) for l in run(ENGINE, "logs", name("gw")).stdout.splitlines() if l.startswith("PRINT ") and l.endswith(" " + path))
+        ban("remove", IP["attacker"]); reload()
+        get("attacker", "/p-tool", ua="tool/7", forged=IP["victim"]); get("attacker", "/p-person", ua="Browser/9")
+        (ip, tool), (ip2, person) = seen_as("/p-tool"), seen_as("/p-person")
+        is_("two clients of one address: same address, two prints", (ip, ip2, tool != person), (IP["attacker"], IP["attacker"], True))
+        is_("ban.py takes the address with the print", ban("add", f"{ip}#{tool}", "--reason", "t").returncode, 0); reload()
+        three = lambda **k: [get("attacker", "/", ua="tool/7", **k)[0], get("attacker", "/", ua="Browser/9", **k)[0], get("victim", "/", ua="tool/7", **k)[0]]
+        is_("only that client is banned: not its neighbour, not the same tool elsewhere", three(), [429, 200, 200])
+        is_("a forged address does not help", get("attacker", "/", ua="tool/7", forged=IP["victim"])[0], 429)
+        ban("add", f"{ip}#{person}", "--reason", "t"); reload()
+        is_("a second print of the same address", three(), [429, 429, 200])
+        is_("ban.py refuses a print of the load balancer", ban("add", f"{IP['lb']}#{tool}", "--reason", "t").returncode, 1)
+        ban("remove", ip); reload()
+        is_("without a print, remove frees them all", three(), [200, 200, 200])
+
+        # The TLS print, written by the load balancer: a new User-Agent changes nothing, and a forged header neither.
+        s = site(root, f'client_from_right = 2\ntrusted = ["{IP["lb"]}/32", "{LB_IP}/32"]\ntls_print_header = "X-Client-JA4"\n')
+        shutil.copy(s / "out/ingress/ban-map.conf", c); reload()
+        get("attacker", "/t1", port=81, ua="a"); get("attacker", "/t2", port=81, ua="b", extra=["X-Client-JA4: t13d1516h2_browser"]); get("attacker", "/t3", ua="a")
+        a1, a2, a3 = seen_as("/t1"), seen_as("/t2"), seen_as("/t3")
+        is_("the TLS print stays, whatever the client writes", (a1 == a2, a1 != a3, a1[0]), (True, True, IP["attacker"]))
+
+        # A TCP load balancer: no X-Forwarded-For, the address is in the PROXY protocol.
+        s = site(root, f'client_from_right = 0\nclient_address = "proxy_protocol"\ntrusted = ["{IP["lb"]}/32"]\n')
+        shutil.copy(s / "out/ingress/ban-map.conf", c); shutil.copy(s / "out/decoys/decoys.json", c)
+        run(ENGINE, "restart", "-t", "0", name("decoy")); reload()
+        before = run(ENGINE, "logs", name("decoy")).stdout.count("decoy_touch")
+        get("attacker", "/pp", port=82, forged=IP["victim"]); get("attacker", "/example-decoy/settings.txt", port=82, forged=IP["victim"])
+        is_("PROXY protocol: nginx has the client, not the load balancer", seen_as("/pp")[0], IP["attacker"])
+        time.sleep(.5)
+        d = [json.loads(l) for l in run(ENGINE, "logs", name("decoy")).stdout.splitlines() if "decoy_touch" in l][before:]
+        is_("PROXY protocol: so has the decoy", [e["client_ip"] for e in d], [IP["attacker"]])
 
         # Counter-check: with the load balancer missing from trusted the kit must be wrong, and say so.
         s = site(root, f'client_from_right = 2\ntrusted = ["{IP["lb"]}/32"]\n')

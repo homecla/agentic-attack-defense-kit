@@ -12,6 +12,9 @@ extra_paths = []                          # in use, but in no file: ["/admin", "
 client_from_right = 2                     # place of the client in the X-Forwarded-For that your server gets, from the right.
                                           # 0: the clients connect directly. Google external load balancer: 2. One more for each proxy after it
 trusted = ["130.211.0.0/22", "35.191.0.0/16", "REPLACE_LB_IP/32"]   # ALL your proxies: who connects to your server, and who is to the right of the client
+# client_address = "proxy_protocol"       # a TCP load balancer that sends the PROXY protocol: client_from_right = 0, its addresses in trusted, and
+                                          # "listen 80 proxy_protocol;" in your nginx. One that keeps the source address needs nothing: 0 and no trusted
+# tls_print_header = "X-Client-JA4"       # a header where YOUR load balancer writes the TLS print of the client, over any value sent by the client
 decoys_behind_nginx = true                # false: the load balancer sends the decoy paths straight to the decoy service
 
 [decoys]
@@ -44,6 +47,8 @@ names = []                                # ["example-user-a"], better your own 
 # Every number in this file is an example, not a recommendation: learn yours from normal traffic, and keep them private.
 [scan]                                    # who scans without touching a decoy. Needs scan-log.conf in nginx
 mode = "observe"                          # observe: only a "would_divert" line in the log. divert: like a decoy. off
+by = "print"                              # who a scan moves: the address with its print (User-Agent, or tls_print_header), or "ip": everybody with that address
+whole_ip = 3                              # all the prints of one address together, 3 times over the limits: then the whole address. 0 = never
 blocked = 30                              # requests refused by the WAF inside nginx, in 10 minutes
 # missing = 100                           # different missing paths in an hour. Default: the threshold enumeration_burst
 fast = 60                                 # different pages in 10 seconds, found or not; images, styles and scripts do not count. 0 = off

@@ -19,6 +19,20 @@ Fields of a decoy: `path`, `body`, `status`, `content_type`; `{{token:name}}` is
 
 Read `out/decoys.md` and `out/waf/report.md` after each build.
 
+## Behind a load balancer
+
+nginx sees the address and the TLS of the load balancer, not those of the client. `[proxy]` says how to get them back:
+
+| Load balancer | Setting |
+|---|---|
+| HTTP, CDN or cloud WAF | `client_from_right` counts from the right of `X-Forwarded-For`; the left part can be forged. All your proxies in `trusted` |
+| TCP, with the PROXY protocol | `client_from_right = 0`, `client_address = "proxy_protocol"`, its addresses in `trusted`, and `listen 80 proxy_protocol;` in nginx |
+| TCP, keeps the source address | `client_from_right = 0`, nothing else |
+
+- In Kubernetes, a Service with `externalTrafficPolicy: Cluster` can show nginx the address of a node. Use `Local`, or the PROXY protocol.
+- If your load balancer can write the TLS print of the client (such as JA4) in a header, name it in `tls_print_header`. It must **replace** any value sent by the client.
+- The servers must accept traffic only from the proxies.
+
 ## Honeypot
 
 ```
@@ -35,6 +49,16 @@ python3 tools/build.py    sites/myapp
 - In `http`: `ban-map.conf`. In each `server`: `ban-server.conf`, `decoy-locations.conf`, `scan-log.conf`.
 - An `access_log` in a block switches off the inherited ones: repeat yours beside `scan-log.conf`.
 - Set `worker_shutdown_timeout`: every reload leaves the old workers alive until their connections end.
+
+## Many people behind one address
+
+Offices, VPNs and mobile networks share one address. So a scan moves only the client with that address **and** that print, written `203.0.113.9#17`. The print is a number from 1 to 256 that nginx makes from the User-Agent, or from `tls_print_header`. No text sent by a client gets into the configuration.
+
+- A decoy, a fake secret or a decoy account still moves the whole address: nobody gets there by chance.
+- Someone who changes the User-Agent at each request has many prints. When all the prints of one address together go 3 times over a limit (`whole_ip`), the whole address is moved. `whole_ip = 0` turns this off.
+- `ban.py remove 203.0.113.9` frees everybody there, `203.0.113.9#17` only that client. `by = "ip"` ignores the print.
+- Two clients of one address share a number once in 256 times. Two people with the same browser have the same print, and are moved together.
+- A User-Agent is easy to change, a TLS print much less.
 
 ## Ban list
 

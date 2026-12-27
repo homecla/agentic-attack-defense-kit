@@ -43,6 +43,13 @@ class Site:
             if net.prefixlen < (8 if net.version == 4 else 16):
                 stop(f"trusted: {net} is too wide, anybody in it can forge the address of the client")
             nets.append(net)
+        how = self.get("proxy", "client_address", "x-forwarded-for")
+        if how not in ("x-forwarded-for", "proxy_protocol"):
+            stop('client_address must be "x-forwarded-for" or "proxy_protocol"')
+        if how == "proxy_protocol":
+            if n or not nets:
+                stop("client_address = \"proxy_protocol\" needs client_from_right = 0 and the addresses of the load balancer in trusted")
+            return n, nets, self.get("proxy", "decoys_behind_nginx", True)
         if bool(n) != bool(nets):
             stop("client_from_right above 0 needs the proxies in trusted, and 0 needs an empty list")
         # The recursive search of nginx stops at the first address that is not trusted: here, the load balancer itself.
