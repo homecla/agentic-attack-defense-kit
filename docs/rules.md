@@ -41,6 +41,9 @@ If you make decoys of diagnostic pages (`"diag": true`), `build.py` leaves out r
 |---|---|
 | Cloud Armor | At most five subexpressions in a rule, a fixed ban of up to an hour. No single cookie or parameter |
 | Alibaba Cloud WAF | Its own managed rule sets, to turn on in the console. Upper case and URL decoding are not documented: test with a real request |
+| Azure WAF, both | No variable for the path alone: the regex is rewritten for the whole URI. At most 10 values of 256 characters in a condition, so long lists are split. Intervals of 1 or 5 minutes, no ban time. The Default Rule Set is not the CRS: exclusions by hand |
+| Azure Front Door | Also, at most **5 rules with a regex** in a policy. Each edge location counts alone. The managed rules need Premium |
+| Cloudflare | Regexes need Business or Enterprise, the `log` action needs Enterprise, rules on the body need Enterprise with Advanced application security. Each data center counts alone. Managed rules are turned on in the dashboard |
 | ModSecurity | It does not count requests: `ban.py` does that beside nginx |
 
 `out/waf/report.md` lists every rule, what became of it and what to check by hand.

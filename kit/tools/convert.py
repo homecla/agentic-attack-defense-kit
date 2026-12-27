@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Convert ModSecurity rules to Cloud Armor (gcloud script) and Alibaba Cloud WAF 3.0 (JSON for CreateDefenseRule).
+"""Convert ModSecurity rules to Cloud Armor (gcloud script), Alibaba Cloud WAF 3.0 (JSON for CreateDefenseRule),
+Azure WAF on Application Gateway and on Front Door (ARM templates) and Cloudflare (JSON for cloudflare_apply.py).
 
   convert.py RULES.conf [MORE.conf ...] --out DIR [--enforce] [--partial]
 
-Without --enforce, Cloud Armor rules are in preview and Alibaba rules only monitor.
+Without --enforce, Cloud Armor rules are in preview and the others only log.
 DIR/report.md says, for each rule and platform: converted, converted with a note, or NOT converted.
 Exit code 1 if a rule was not converted (--partial accepts it).
 """
@@ -452,6 +453,377 @@ def alibaba(rules, crs, tuning, enforce, report):
     return {"custom_acl.json": acl, "whitelist.json": white}
 
 
+# ---------- regexes that are only a list of values ----------
+
+def finite(rx, most):
+    """The regex as a list: (values, ignores case, tied to the start, tied to the end), or None if it is not a short list."""
+    P = re._parser
+    try:
+        tree = P.parse(rx)
+    except re.error:
+        return None
+    flags, tree = tree.state.flags, list(tree)
+    if flags & (re.M | re.X):
+        return None
+    start = bool(tree) and tree[0] == (P.AT, P.AT_BEGINNING)
+    end = bool(tree) and tree[-1] == (P.AT, P.AT_END)
+    tree = tree[start:len(tree) - end]
+
+    def seq(items):
+        out = [""]
+        for op, a in items:
+            if op is P.LITERAL:
+                alt = [chr(a)]
+            elif op is P.IN and all(o in (P.LITERAL, P.RANGE) for o, _ in a):
+                alt = [c for o, v in a for c in ([chr(v)] if o is P.LITERAL else map(chr, range(v[0], min(v[1], v[0] + most) + 1)))]
+            elif op is P.BRANCH:
+                alt = [v for b in a[1] for v in seq(b)]
+            elif op is P.SUBPATTERN and not a[1] and not a[2]:
+                alt = seq(a[3])
+            elif op is P.MAX_REPEAT and a[:2] == (0, 1):
+                alt = ["", *seq(a[2])]
+            else:
+                raise ValueError
+            out = [x + y for x in out for y in alt]
+            if len(out) > most:
+                raise ValueError
+        return out
+    try:
+        vals = list(dict.fromkeys(seq(tree)))
+    except ValueError:
+        return None
+    if not all(vals) or not all(v.isprintable() and v.isascii() for v in vals):
+        return None
+    if flags & re.I:
+        vals = list(dict.fromkeys(v.lower() for v in vals))
+    if not start and not end:
+        vals = [v for v in vals if not any(w != v and w in v for w in vals)]
+    return vals, bool(flags & re.I), start, end
+
+
+# ---------- Azure WAF: Application Gateway and Front Door ----------
+
+AZ_VALUES, AZ_CHARS, AZ_RULES, FD_REGEX_RULES = 10, 256, 100, 5
+AZ_HOST = "^(?:https?://[^/?]+)?"      # the docs show the URI both with the host and without it: accept both
+
+
+def tokens(rx):
+    """Pieces of a regex: an escape, a whole class, or one character."""
+    return re.findall(r"\\x[0-9a-fA-F]{2}|\\.|\[\^?\]?(?:\\.|[^\]\\])*\]|\(\?:|\(\?i\)|\(\?s\)|.", rx, re.S)
+
+
+def branches(toks):
+    """Split at the | that are outside every group."""
+    out, depth = [[]], 0
+    for t in toks:
+        depth += (t in ("(", "(?:")) - (t == ")")
+        if t == "|" and not depth:
+            out.append([])
+        else:
+            out[-1].append(t)
+    return out
+
+
+def uri_regex(rx):
+    """A regex on the path, rewritten for the whole URI: it must not run into the query string."""
+    ci, t = rx.startswith("(?i)"), tokens(rx.removeprefix("(?i)"))
+    start, end = t[:1] == ["^"], t[-1:] == ["$"]
+    if len(branches(t)) > 1:
+        start = end = False
+    t = t[start:len(t) - end]
+    if "^" in t or "$" in t or {"\\S", "\\W", "\\D"} & set(t):
+        raise Unsupported("Azure has no variable for the path alone, and this regex cannot be rewritten for the URI")
+    t = ["[^?]" if x == "." else "[^?" + x[2:] if x.startswith("[^") else x for x in t]
+    body = "".join(t) if len(branches(t)) == 1 else "(?:" + "".join(t) + ")"
+    return ("(?i)" if ci else "") + AZ_HOST + ("" if start else "(?:/[^?]*)?") + body + (r"(?:\?|$)" if end else "")
+
+
+def split_regex(rx, limit):
+    """The same regex as several shorter ones, any of which may match: the alternatives of one group are shared out."""
+    if len(rx) <= limit:
+        return [rx]
+    t, best = tokens(rx), None
+    for i, x in enumerate(t):
+        if x not in ("(", "(?:"):
+            continue
+        if sum(y in ("(", "(?:") for y in t[:i]) != t[:i].count(")"):
+            continue                                   # inside another group
+        depth, j = 1, i
+        while depth:
+            j += 1
+            depth += (t[j] in ("(", "(?:")) - (t[j] == ")")
+        if j + 1 < len(t) and t[j + 1] in ("*", "+", "?", "{") or len(branches(t)) > 1:
+            continue
+        head, tail, out, now = "".join(t[:i]) + "(?:", ")" + "".join(t[j + 1:]), [], []
+        for b in ("".join(b) for b in branches(t[i + 1:j])):
+            if now and len(head + "|".join([*now, b]) + tail) > limit:
+                out.append(head + "|".join(now) + tail); now = []
+            now.append(b)
+        out.append(head + "|".join(now) + tail)
+        if max(map(len, out)) <= limit and (best is None or len(out) < len(best)):
+            best = out
+    if best is None:
+        raise Unsupported(f"regex over {limit} characters, and it cannot be split")
+    return best
+
+
+def az_cond(c, notes, fd):
+    """Alternatives, each a list of conditions joined with AND."""
+    if c.neg and any(n == "ARGS" for n, _ in c.variables):
+        raise Unsupported("negated operator on ARGS")
+    variables, alts = list(c.variables), []
+    lit = finite(c.arg, 40 if fd else AZ_VALUES) if c.op == "rx" else None
+    anchors = c.op == "rx" and ({"^", "$"} & set(tokens(c.arg)))
+    if {("REQUEST_FILENAME", None), ("QUERY_STRING", None)} <= set(variables) and not c.neg and c.op in ("rx", "contains", "pm") and not anchors:
+        variables = [("WHOLE_URI", None)] + [v for v in variables if v[0] not in ("REQUEST_FILENAME", "QUERY_STRING")]
+        notes.append("path and query are one variable: the query is decoded too")
+    for name, sel in [x for v in variables for x in ([("QUERY_STRING", None), ("REQUEST_BODY", None)] if v == ("ARGS", None) else [v])]:
+        if name == "ARGS":
+            raise Unsupported("a single parameter: write it on QUERY_STRING with a regex")
+        if (name == "REMOTE_ADDR") != (c.op == "ipmatch"):
+            raise Unsupported("REMOTE_ADDR and @ipMatch go together")
+        op, vals, trans = c.op, [c.arg], ["Lowercase"] if c.lower else []
+        if c.decode or name in ("REQUEST_FILENAME", "WHOLE_URI") or ("ARGS", None) in c.variables:
+            trans.append("UrlDecode")
+        if op == "ipmatch":
+            op, vals = "IPMatch", [n.strip() for n in c.arg.split(",")]
+        elif op == "rx" and c.arg == "." and name == "REQUEST_HEADERS" and fd:
+            op, vals = "GreaterThanOrEqual", ["1"]     # a size: it saves one of the few regexes
+            notes.append("header present: written as a size of 1 or more, test it")
+        else:
+            if name in ("REQUEST_FILENAME", "REQUEST_URI") and op in ("streq", "beginswith", "endswith") or name == "QUERY_STRING" and op in ("streq", "beginswith"):
+                rx = re.escape(c.arg)
+                op, vals = "rx", [{"streq": f"^{rx}$", "beginswith": f"^{rx}", "endswith": f"{rx}$"}[op]]
+                here = None
+            else:
+                here = lit
+            if op == "contains" and name == "REQUEST_FILENAME":
+                op, vals, here = "rx", [re.escape(c.arg)], None
+            if op == "pm":
+                op, vals = "Contains", c.arg.lower().split()
+                trans = ["Lowercase", *[t for t in trans if t != "Lowercase"]]
+                if name == "REQUEST_FILENAME":
+                    op, vals = "rx", ["(?i)(?:" + "|".join(map(re.escape, vals)) + ")"]
+            elif op == "rx" and here and name != "REQUEST_FILENAME" and not (name in ("QUERY_STRING", "REQUEST_URI") and (here[2] or here[3])):
+                vals, ci, a, z = here
+                op = {(0, 0): "Contains", (1, 0): "BeginsWith", (0, 1): "EndsWith", (1, 1): "Equal"}[a, z]
+                if ci and "Lowercase" not in trans:
+                    trans.insert(0, "Lowercase")
+            if op == "rx":
+                rx = vals[0]
+                if name == "REQUEST_FILENAME":
+                    rx = uri_regex(rx)
+                elif name in ("QUERY_STRING", "REQUEST_URI"):
+                    ci = "(?i)" if rx.startswith("(?i)") else ""
+                    if rx.removeprefix("(?i)").startswith("^"):
+                        rx = ci + (r"^\??" if name == "QUERY_STRING" else AZ_HOST) + rx.removeprefix("(?i)")[1:]
+                op, vals = "Regex", split_regex(rx, AZ_CHARS)
+            op = {"streq": "Equal", "contains": "Contains", "beginswith": "BeginsWith", "endswith": "EndsWith"}.get(op, op)
+        if name == "REQUEST_METHOD" and {"TRACE", "TRACK"} & set(vals):
+            notes.append("TRACE and TRACK are not in the documented list of methods: test them")
+        if name == "REQUEST_BODY":
+            notes.append("body: only for the documented content types and up to the inspection limit, test a login in JSON")
+        if any(len(v) > AZ_CHARS for v in vals):
+            raise Unsupported(f"a value over {AZ_CHARS} characters")
+        if len(vals) > AZ_VALUES and op == "IPMatch":
+            size = 600
+        else:
+            size = AZ_VALUES
+        var = {"REQUEST_FILENAME": "RequestUri", "WHOLE_URI": "RequestUri", "REQUEST_URI": "RequestUri", "QUERY_STRING": "QueryString", "REQUEST_METHOD": "RequestMethod", "REQUEST_BODY": "RequestBody",
+               "REMOTE_ADDR": "SocketAddr" if fd else "RemoteAddr", "REQUEST_HEADERS": "RequestHeader" if fd else "RequestHeaders", "REQUEST_COOKIES": "Cookies" if fd else "RequestCookies"}[name]
+        made = [{"var": var, "sel": sel, "op": op, "vals": vals[i:i + size], "neg": c.neg, "trans": trans} for i in range(0, len(vals), size)]
+        if c.neg:          # none of the values; and like ModSecurity, a missing header matches nothing
+            if sel:
+                made.insert(0, {"var": var, "sel": sel, "op": "GreaterThanOrEqual" if fd else "Any", "vals": ["1"] if fd else [], "neg": False, "trans": []})
+                notes.append("header present and different: test a request without the header")
+            alts.append(made)
+        else:
+            alts += [[m] for m in made]
+    return alts
+
+
+def azure(rules, crs, tuning, enforce, report, fd):
+    platform, out, regexes = "Azure Front Door" if fd else "Azure App Gateway", [], 0
+    for r in sorted(rules, key=lambda r: not r.first):
+        notes = []
+        try:
+            if r.error:
+                raise Unsupported(r.error)
+            alts = [[]]
+            for c in r.conds:
+                alts = [a + b for a in alts for b in az_cond(c, notes, fd)]
+            if any(len(a) > 10 for a in alts):
+                raise Unsupported("more than 10 conditions")
+            need = sum(any(m["op"] == "Regex" for m in a) for a in alts)
+            if fd and regexes + need > FD_REGEX_RULES:
+                raise Unsupported(f"needs {need} rules with a regex: a Front Door policy holds {FD_REGEX_RULES}, and {regexes} are taken")
+            if len(out) + len(alts) > AZ_RULES:
+                raise Unsupported(f"a policy holds {AZ_RULES} custom rules")
+            if len(alts) > 1:
+                notes.append(f"becomes {len(alts)} rules" + (", each with its own counter" if r.rate else ""))
+            if r.rate:
+                n, sec, ban = r.rate
+                minutes = 1 if sec <= 180 else 5
+                if sec != minutes * 60:
+                    notes.append(f"interval {sec}s becomes {minutes * 60}s")
+                notes.append("no ban time: the block lasts for the rest of the interval" + (", and each edge location counts alone" if fd else ""))
+            regexes += need
+            for k, conds in enumerate(alts):
+                rule = {"name": f"kit{r.id}" + (f"x{k + 1}" if len(alts) > 1 else ""), "priority": len(out) + 1, "ruleType": "RateLimitRule" if r.rate else "MatchRule",
+                        "action": "Allow" if r.action == "allow" else "Block" if enforce and (r.action == "deny" or r.rate) else "Log"}
+                vals = lambda m: ["[" + v if v.startswith("[") else v for v in m["vals"]]     # ARM reads a leading [ as an expression
+                if fd:
+                    rule |= {"enabledState": "Enabled", "matchConditions": [{"matchVariable": m["var"], "selector": m["sel"], "operator": {"Regex": "RegEx"}.get(m["op"], m["op"]), "negateCondition": m["neg"],
+                                                                            "matchValue": vals(m), "transforms": m["trans"]} for m in conds]}
+                    if r.rate:
+                        rule |= {"rateLimitDurationInMinutes": minutes, "rateLimitThreshold": n}
+                else:
+                    # negationConditon: the name in the API is spelled like this.
+                    rule |= {"state": "Enabled", "matchConditions": [{"matchVariables": [{"variableName": m["var"], **({"selector": m["sel"]} if m["sel"] else {})}], "operator": m["op"], "negationConditon": m["neg"],
+                                                                     "matchValues": vals(m), "transforms": m["trans"]} for m in conds]}
+                    if r.rate:
+                        rule |= {"rateLimitDuration": "OneMin" if minutes == 1 else "FiveMins", "rateLimitThreshold": n, "groupByUserSession": [{"groupByVariables": [{"variableName": "ClientAddr"}]}]}
+                out.append(rule)
+            report(r, platform, True, notes)
+        except Unsupported as e:
+            report(r, platform, False, [str(e)])
+    if crs:
+        report(Rule(0, "managed rule sets", "", where="#@crs"), platform, True, ["the Default Rule Set 2.2 as a whole, with its own paranoia level" + (": Front Door Premium only" if fd else "")])
+    for t in tuning:
+        report(Rule(t[1], f"tuning {t[0]} {t[2] or ''}", "", where=t[3]), platform, False, ["the Default Rule Set is not the CRS: make the exclusion by hand"])
+    managed = [{"ruleSetType": "Microsoft_DefaultRuleSet", "ruleSetVersion": "2.2", **({"ruleSetAction": "Block"} if fd else {})}]
+    mode = "Prevention" if enforce else "Detection"
+    params = {"policyName": {"type": "string", "defaultValue": "kitwaf"}, "mode": {"type": "string", "defaultValue": mode, "allowedValues": ["Detection", "Prevention"]}}
+    if fd:
+        params["sku"] = {"type": "string", "defaultValue": "Premium_AzureFrontDoor", "allowedValues": ["Premium_AzureFrontDoor", "Standard_AzureFrontDoor"]}
+        res = {"type": "Microsoft.Network/FrontDoorWebApplicationFirewallPolicies", "apiVersion": "2026-04-01", "name": "[parameters('policyName')]", "location": "Global", "sku": {"name": "[parameters('sku')]"},
+               "properties": {"policySettings": {"enabledState": "Enabled", "mode": "[parameters('mode')]", "requestBodyCheck": "Enabled"}, "customRules": {"rules": out},
+                              "managedRules": {"managedRuleSets": f"[if(equals(parameters('sku'), 'Premium_AzureFrontDoor'), json('{json.dumps(managed)}'), json('[]'))]"}}}
+    else:
+        params["location"] = {"type": "string", "defaultValue": "[resourceGroup().location]"}
+        res = {"type": "Microsoft.Network/ApplicationGatewayWebApplicationFirewallPolicies", "apiVersion": "2026-05-01", "name": "[parameters('policyName')]", "location": "[parameters('location')]",
+               "properties": {"policySettings": {"state": "Enabled", "mode": "[parameters('mode')]", "requestBodyCheck": True}, "customRules": out, "managedRules": {"managedRuleSets": managed}}}
+    return {"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", "contentVersion": "1.0.0.0", "parameters": params, "resources": [res]}
+
+
+# ---------- Cloudflare ----------
+
+CF_PERIODS = [10, 15, 20, 30, 40, 45, 60, 90, 120, 180, 240, 300, 480, 600, 900, 1200, 1800, 2400, 3600]
+CF_BANS = [*CF_PERIODS, 86400]
+
+
+def cf_str(s, raw=False):
+    if not s.isprintable():
+        raise Unsupported("control character in a value")
+    if not raw and not set(s) & set('"\\'):
+        return f'"{s}"'
+    n = "#" * next(n for n in range(9) if '"' + "#" * n not in s)
+    return f'r{n}"{s}"{n}'
+
+
+def cf_cond(c, notes):
+    if c.neg and any(n == "ARGS" for n, _ in c.variables):
+        raise Unsupported("negated operator on ARGS")
+    parts = []
+    for name, sel in [x for v in c.variables for x in ([("QUERY_STRING", None), ("REQUEST_BODY", None)] if v == ("ARGS", None) else [v])]:
+        if name == "ARGS":
+            raise Unsupported("a single parameter: write it on QUERY_STRING with a regex")
+        if (name == "REMOTE_ADDR") != (c.op == "ipmatch"):
+            raise Unsupported("REMOTE_ADDR and @ipMatch go together")
+        if name == "REMOTE_ADDR":
+            t = "ip.src in {" + " ".join(n.strip() for n in c.arg.split(",")) + "}"
+            parts.append(f"not ({t})" if c.neg else t)
+            continue
+        many, guard = False, ""
+        if name == "REQUEST_HEADERS" and sel.lower() == "user-agent":
+            x, guard = "http.user_agent", 'http.user_agent ne ""'
+        elif name in ("REQUEST_HEADERS", "REQUEST_COOKIES"):
+            field, many = ("headers", True) if name == "REQUEST_HEADERS" else ("cookies", True)
+            x = f"http.request.{field}[{cf_str(sel.lower() if field == 'headers' else sel)}][*]"
+            guard = f"len({x[:-3]}) gt 0"
+            if field == "cookies":
+                notes.append("cookies: not on the Free plan")
+        else:
+            x = {"REQUEST_URI": "http.request.uri", "REQUEST_FILENAME": "url_decode(http.request.uri.path)", "QUERY_STRING": "http.request.uri.query", "REQUEST_METHOD": "http.request.method",
+                 "REQUEST_BODY": "http.request.body.raw"}[name]
+            if name == "REQUEST_BODY":
+                notes.append("body: Enterprise with Advanced application security, and only its first part")
+        star = "[*]" if many else ""
+        if (c.decode or ("ARGS", None) in c.variables) and name != "REQUEST_FILENAME":
+            x = f"url_decode({x}{', ' + chr(34) + 'u' + chr(34) if c.decode == 'urlDecodeUni' else ''}){star}"
+        lower = lambda: x if x.startswith("lower(") else f"lower({x}){star}"
+        if c.lower:
+            x = lower()
+        wild = lambda v: v.replace("\\", "\\\\").replace("*", "\\*")
+        lit = finite(c.arg, 40) if c.op == "rx" else None
+        if lit and len(lit[0]) * len(x) + sum(map(len, lit[0])) > 1500:
+            lit = None                                 # a regex is shorter: an expression has 4096 characters
+        if c.op == "rx" and c.arg == "." and many:
+            alts = [f'{x} ne ""']
+        elif c.op == "pm" or lit:
+            vals, ci, a, z = lit or (c.arg.lower().split(), True, False, False)
+            x = lower() if ci else x
+            if a and z:
+                alts = [x + " in {" + " ".join(map(cf_str, vals)) + "}"]
+            elif a or z:
+                alts = [f"{x} strict wildcard {cf_str(('' if a else '*') + wild(v) + ('' if z else '*'))}" for v in vals]
+            else:
+                alts = [f"{x} contains {cf_str(v)}" for v in vals]
+        elif c.op == "rx":
+            alts = [f"{x} matches {cf_str(c.arg, True)}"]
+            notes.append("regex: Business or Enterprise plan")
+        else:
+            alts = [x + {"streq": f" eq {cf_str(c.arg)}", "contains": f" contains {cf_str(c.arg)}"}.get(c.op) if c.op in ("streq", "contains")
+                    else f"{x} strict wildcard {cf_str(('*' if c.op == 'endswith' else '') + wild(c.arg) + ('*' if c.op == 'beginswith' else ''))}"]
+        if many:
+            alts = [f"any({t})" for t in alts]
+        t = " or ".join(alts)
+        if c.neg:
+            t = f"not ({t})"
+            t = f"({guard} and {t})" if guard else t
+        parts.append(t)
+    return " or ".join(parts)
+
+
+def cloudflare(rules, crs, tuning, enforce, report):
+    out = {"http_request_firewall_custom": [], "http_ratelimit": []}
+    for r in sorted(rules, key=lambda r: not r.first):
+        notes = []
+        try:
+            if r.error:
+                raise Unsupported(r.error)
+            texts = [cf_cond(c, notes) for c in r.conds]
+            expr = " and ".join(f"({t})" if len(texts) > 1 else t for t in texts)
+            if len(expr) > 4096 or expr.count(" matches ") > 64:
+                raise Unsupported("over 4096 characters or 64 regexes: split the rule")
+            deny = enforce and (r.action == "deny" or r.rate)
+            rule = {"description": f"kit_{r.id} {r.msg}", "expression": expr, "action": "block" if deny else "log", "enabled": True}
+            if r.action == "allow":
+                rule |= {"action": "skip", "action_parameters": {"ruleset": "current", "phases": ["http_ratelimit", "http_request_firewall_managed"]}}
+            elif not deny:
+                notes.append("action log: Enterprise only, on another plan leave the rule out or choose a challenge")
+            if r.rate:
+                n, sec, ban = r.rate
+                period, hold = min(CF_PERIODS, key=lambda v: abs(v - sec)), ban and min(CF_BANS, key=lambda v: abs(v - ban))
+                if period != sec:
+                    notes.append(f"interval {sec}s becomes {period}s")
+                if hold != ban:
+                    notes.append(f"ban of {ban}s becomes {hold}s")
+                if not ban:
+                    notes.append("throttle: Enterprise only")
+                notes.append("each data center counts alone; the longest interval and ban depend on the plan")
+                rule["ratelimit"] = {"characteristics": ["cf.colo.id", "ip.src"], "period": period, "requests_per_period": n, "mitigation_timeout": hold}
+            out["http_ratelimit" if r.rate else "http_request_firewall_custom"].append(rule)
+            report(r, "Cloudflare", True, notes)
+        except Unsupported as e:
+            report(r, "Cloudflare", False, [str(e)])
+    if crs:
+        report(Rule(0, "managed rule sets", "", where="#@crs"), "Cloudflare", False, ["turn on the Cloudflare Managed Ruleset and the OWASP Core Ruleset in the dashboard"])
+    for t in tuning:
+        report(Rule(t[1], f"tuning {t[0]} {t[2] or ''}", "", where=t[3]), "Cloudflare", False, ["make an exception for the managed rule set by hand"])
+    return out
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("rules", nargs="+", type=Path)
@@ -475,6 +847,11 @@ def main():
     (a.out / "alibaba").mkdir(exist_ok=True)
     for name, body in alibaba(rules, crs, tuning, a.enforce, report).items():
         (a.out / "alibaba" / name).write_text(json.dumps(body, indent=2) + "\n")
+    (a.out / "azure").mkdir(exist_ok=True)
+    for name, fd in (("application-gateway", False), ("front-door", True)):
+        (a.out / f"azure/{name}.json").write_text(json.dumps(azure(rules, crs, tuning, a.enforce, report, fd), indent=2) + "\n")
+    (a.out / "cloudflare").mkdir(exist_ok=True)
+    (a.out / "cloudflare/rules.json").write_text(json.dumps(cloudflare(rules, crs, tuning, a.enforce, report), indent=2) + "\n")
     (a.out / "report.md").write_text("| Rule | Message | Source | Platform | Converted | Notes |\n|---|---|---|---|---|---|\n" + "\n".join(rows) + "\n")
     print(f"{len(rules)} rules, {manual} entries need work by hand: {a.out / 'report.md'}")
     return 1 if manual and not a.partial else 0

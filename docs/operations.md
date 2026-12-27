@@ -80,6 +80,30 @@ To go back, set `mode = "off"` or `enabled = false` for the honeypot, build and 
 
 Before using a name, check that nobody has it: user directory, business applications, former staff, suppliers. Whoever logs in with it is diverted. Use different names for each site, so an alert also tells where the name came from.
 
+## WAF on Azure and Cloudflare
+
+`build.py` writes these files in `out/waf/`. Read `report.md` first: it says what each platform cannot hold.
+
+**Azure.** Each template makes a **new** policy, in detection mode, with the converted rules and the Default Rule Set. Give it a name that is not in use, because a policy with the same name is replaced. It protects nothing until you link it to a gateway, a listener or a Front Door domain.
+
+```
+az deployment group create -g GROUP -f out/waf/azure/application-gateway.json -p policyName=NAME
+az deployment group create -g GROUP -f out/waf/azure/front-door.json          -p policyName=NAME sku=Premium_AzureFrontDoor
+```
+
+On Front Door, rules on addresses use the address of the connection (`SocketAddr`), which a client cannot forge. If another proxy stands in front, change it to `RemoteAddr`.
+
+**Cloudflare.** The tool adds or updates its own rules in the zone and leaves the others as they are:
+
+```
+CLOUDFLARE_API_TOKEN=... python3 tools/cloudflare_apply.py out/waf/cloudflare/rules.json ZONE_ID        # only shows the changes
+CLOUDFLARE_API_TOKEN=... python3 tools/cloudflare_apply.py out/waf/cloudflare/rules.json ZONE_ID --go
+```
+
+Without an Enterprise plan the `log` action is refused. Convert with `--enforce` and keep only the rules that you are ready to block with.
+
+Neither platform lets these blocks carry a `Retry-After` of your choice, so the ban of the whole host stays in nginx.
+
 ## SIEM
 
 The rules expect the JSON logs of nginx, ModSecurity and the decoy service. In nginx:

@@ -63,7 +63,18 @@ def main():
     if len(real) != len(REQS):
         print(logs.stderr[-1500:])
     acl, sh, bad = json.loads((d / "o/alibaba/custom_acl.json").read_text()), (d / "o/cloud-armor.sh").read_text(), 0
+    az = {n: json.loads((d / f"o/azure/{n}.json").read_text()) for n in ("application-gateway", "front-door")}
+    cf = json.loads((d / "o/cloudflare/rules.json").read_text())
+    # What a platform cannot hold is in the report, and is not expected here.
+    lost = {n: {int(l.split("|")[1]) for l in (d / "o/report.md").read_text().splitlines() if "**NO**" in l and f"| {p} |" in l and l.split("|")[1].strip().isdigit()}
+            for n, p in (("application-gateway", "Azure App Gateway"), ("front-door", "Azure Front Door"), ("cloudflare", "Cloudflare"))}
+    print("not converted:", {n: sorted(v) for n, v in lost.items()})
     for i, r in enumerate(REQS):
+        for n, got in [(n, sim.azure(t, r, full)) for n, t in az.items() for full in (False, True)] + [("cloudflare", sim.cloudflare(cf, r))]:
+            expect = [x for x in real.get(i) or [] if x not in lost[n]]
+            if got != expect:
+                bad += 1
+                print("DIFFERENT", n, r["method"], r["path"], r["query"], r["headers"], r["body"], "modsecurity", expect, "converted", got)
         want, a, b = real.get(i), sorted(sim.armor(sh, r)), sim.alibaba(acl, r)
         if not want == a == b:
             bad += 1

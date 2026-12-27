@@ -55,7 +55,7 @@ Read these numbers with care:
 
 ## Not tested
 
-- Cloud Armor and Alibaba Cloud WAF: the converted rules were checked on a **model of their documentation**, not on the products.
+- Cloud Armor, Alibaba Cloud WAF, Azure WAF and Cloudflare: the converted rules were checked on a **model of their documentation**, not on the products.
 - Google SecOps: the YARA-L rules have not been compiled.
 - Microsoft Sentinel: Microsoft's own parser accepts the queries, but they have never run on data. The ARM templates have not been deployed.
 - Splunk: only static checks. The searches have never run.

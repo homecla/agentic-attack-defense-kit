@@ -4,7 +4,7 @@ Generic defences against automated attacks run by AI agents: **detect, deceive, 
 
 Offensive frameworks driven by language models can now map a web application, try hundreds of ideas and follow up on what they find with nobody at the keyboard. The project started from one of them, the open source tool ARTEX, but nothing here depends on it: a rule that only knows a tool's name stops working when somebody changes one line.
 
-> **Status:** tested in a local lab only. Nothing here has run on a real Google Cloud, Alibaba Cloud, Google SecOps, Microsoft Sentinel or Splunk installation. Start in observe mode.
+> **Status:** tested in a local lab only. Nothing here has run on a real Google Cloud, Alibaba Cloud, Azure, Cloudflare, Google SecOps, Microsoft Sentinel or Splunk installation. Start in observe mode.
 
 ## The idea
 
@@ -15,7 +15,7 @@ An agent reads whatever it is given and acts on it. So the kit does not try to r
 | **Decoys** | Pages that nothing links to, with the same headers as the real site and fake secrets that work nowhere |
 | **Honeypot** | Whoever touches a decoy keeps getting answers at the same address, from a static copy of the public pages. The ban comes later |
 | **Behaviour** | Scans, bursts, many refusals of the WAF, fake secrets and decoy accounts in use |
-| **WAF rules** | Written once in ModSecurity syntax, converted for Cloud Armor and Alibaba Cloud WAF |
+| **WAF rules** | Written once in ModSecurity syntax, converted for Cloud Armor, Alibaba Cloud WAF, Azure WAF (Application Gateway and Front Door) and Cloudflare |
 | **Detection** | Rules for Elastic Security, Google SecOps, Microsoft Sentinel, Splunk and Wazuh |
 
 Everything about one application is in one folder, `kit/sites/<name>/`. The rest never names an application.

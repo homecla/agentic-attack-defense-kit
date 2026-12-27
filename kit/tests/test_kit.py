@@ -1,4 +1,4 @@
-import json, re, shutil, subprocess, sys, tempfile, unittest
+import os, json, re, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 kit = Path(__file__).resolve().parents[1]
@@ -22,10 +22,77 @@ class Convert(unittest.TestCase):
             code, o = conv(f'SecRule {var} "{op}" "id:1,phase:2,deny,msg:\'x\'"\n')
             rep = (o / "report.md").read_text()
             self.assertEqual(code, 1, op)
-            self.assertEqual(rep.count("**NO**"), 2, op)
+            self.assertEqual(rep.count("**NO**"), 5, op)
             self.assertIn(why, rep)
             self.assertEqual(json.loads((o / "alibaba/custom_acl.json").read_text()), [])
             self.assertNotIn("rules create", (o / "cloud-armor.sh").read_text())
+
+    def test_azure_limits(self):
+        names = [f"decoy-path-number-{i:03}/with-a-long-name" for i in range(60)]
+        code, o = conv(f"""SecRule REQUEST_FILENAME "@rx (?i)^/(?:{'|'.join(names)})/?$" "id:1,phase:1,pass,msg:'long'"\n"""
+                       + "".join(f"""SecRule REQUEST_HEADERS:X-{i} "@rx a[0-9]+b" "id:{i},phase:1,deny,msg:'r'"\n""" for i in range(2, 9)), "--partial")
+        ag, fd = (json.loads((o / f"azure/{n}.json").read_text()) for n in ("application-gateway", "front-door"))
+        req = lambda path, query="": dict(path=path, query=query, method="GET", headers={}, body="", ip="1.2.3.4")
+        for t in (ag, fd):
+            for full in (False, True):
+                self.assertTrue(all(sim.azure(t, req("/" + n + s), full) == [1] for n in names for s in ("", "/")))
+                self.assertEqual(sim.azure(t, req("/" + names[5], "a=1"), full), [1])
+                self.assertEqual(sim.azure(t, req("/x", "u=/" + names[5]), full), [])
+                self.assertEqual(sim.azure(t, req("/" + names[5] + "x"), full), [])
+        rules = fd["resources"][0]["properties"]["customRules"]["rules"]
+        self.assertLessEqual(sum(any(m["operator"] == "RegEx" for m in r["matchConditions"]) for r in rules), 5)
+        self.assertIn("a Front Door policy holds 5", (o / "report.md").read_text())
+        self.assertEqual({r["action"] for r in rules}, {"Log"})
+        self.assertEqual(fd["parameters"]["mode"]["defaultValue"], "Detection")
+        _, o = conv("SecRule REQUEST_METHOD \"@streq PUT\" \"id:1,phase:1,deny,msg:'x'\"\n", "--enforce")
+        ag = json.loads((o / "azure/application-gateway.json").read_text())
+        self.assertEqual((ag["parameters"]["mode"]["defaultValue"], ag["resources"][0]["properties"]["customRules"][0]["action"]), ("Prevention", "Block"))
+        self.assertEqual(json.loads((o / "cloudflare/rules.json").read_text())["http_request_firewall_custom"][0]["action"], "block")
+
+    def test_path_regex_on_uri(self):
+        for rx, path, want in (("^/a.c$", "/abc", True), ("^/a.c$", "/a/bc", False), ("/x[^/]+$", "/q/xy", True), ("/x[^/]+$", "/q/xy/z", False), ("^/a|b$", None, None), ("a|b", "/zb", True), ("^/a$", "/ab", False)):
+            if path is None:
+                self.assertRaises(convert.Unsupported, convert.uri_regex, rx); continue
+            for host in ("", "https://h.example"):
+                for q in ("", "?x=1", "?/abc", "?/q/xy", "?b"):
+                    self.assertEqual(bool(re.search(convert.uri_regex(rx), host + path + q)), want, (rx, path, q))
+        self.assertIsNone(re.search(convert.uri_regex("^/a.*z$"), "/a?z"))
+
+    def test_finite(self):
+        self.assertEqual(convert.finite("(?i)^(?:TR[AU]CE|x?y)$", 9), (["trace", "truce", "y", "xy"], True, True, True))
+        self.assertEqual(convert.finite("ab|xaby", 9)[0], ["ab"])
+        for rx in ("a+", "a.", "[^a]", "a|", "(?:^|x)a", "[0-9][0-9]"):
+            self.assertIsNone(convert.finite(rx, 40), rx)
+
+    def test_cloudflare_apply(self):
+        import http.server, threading
+        log, theirs = [], {"id": "t1", "description": "their own rule", "expression": "x", "action": "block"}
+        state = {"http_request_firewall_custom": [theirs, {"id": "k1", "description": "kit_1 old", "expression": "old", "action": "log", "enabled": True}, {"id": "k9", "description": "kit_9 gone"}]}
+
+        class Api(http.server.BaseHTTPRequestHandler):
+            def do(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or "null")
+                log.append((self.command, self.path, body, self.headers["Authorization"]))
+                phase = self.path.split("/")[-2]
+                there = self.command != "GET" or phase in state
+                self.send_response(200 if there else 404); self.end_headers()
+                self.wfile.write(json.dumps({"result": {"id": "RS", "rules": state.get(phase, [])}}).encode())
+            do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = do
+            def log_message(self, *a): pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Api); threading.Thread(target=srv.serve_forever, daemon=True).start()
+        f = Path(tempfile.mkdtemp()) / "rules.json"
+        r = lambda i: {"description": f"kit_{i} new", "expression": "e", "action": "log", "enabled": True}
+        f.write_text(json.dumps({"http_request_firewall_custom": [r(1), r(2)], "http_ratelimit": [r(3)]}))
+        run = lambda *a: subprocess.run([sys.executable, str(kit / "tools/cloudflare_apply.py"), str(f), "Z", *a], capture_output=True, text=True,
+                                        env={**os.environ, "CLOUDFLARE_API": f"http://127.0.0.1:{srv.server_port}", "CLOUDFLARE_API_TOKEN": "tok"})
+        out = run()
+        self.assertEqual({m for m, *_ in log}, {"GET"}, out.stderr)
+        self.assertIn("nothing changed", out.stdout); self.assertIn("no longer in the file", out.stdout)
+        log.clear(); out = run("--go")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual([(m, p) for m, p, *_ in log if m != "GET"], [("PATCH", "/zones/Z/rulesets/RS/rules/k1"), ("POST", "/zones/Z/rulesets/RS/rules"), ("POST", "/zones/Z/rulesets")])
+        self.assertNotIn("tok", out.stdout + out.stderr); self.assertNotIn("their own", out.stdout)
+        srv.shutdown()
 
     def test_preview_unless_enforced(self):
         src = (kit / "rules/common.conf").read_text() + 'SecRule ARGS "@contains x" "id:9,phase:2,pass,log,msg:\'watch\'"\n'
