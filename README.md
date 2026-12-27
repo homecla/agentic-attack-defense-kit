@@ -52,6 +52,10 @@ The decoys, the names of the decoy accounts and the thresholds of a real install
 - **Every number** is an example. Learn yours from your own traffic.
 - **The Kubernetes names** `decoy-ns` and `decoy-svc` say what they are. Change them before use.
 
+## Security problems
+
+Report them in private: see [SECURITY.md](SECURITY.md).
+
 ## Use
 
 Defend systems that you own or run. Test only systems that you are authorised to test.
