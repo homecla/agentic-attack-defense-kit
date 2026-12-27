@@ -1,0 +1,84 @@
+# The seed is not in this file. Create it once:
+#   kubectl -n decoy-ns create secret generic decoy-seed --from-literal=seed="$(openssl rand -hex 32)"
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: decoy-ns
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: decoy-svc
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: decoy-svc}
+  template:
+    metadata:
+      labels: {app: decoy-svc}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: web
+          image: web
+          args: ["-config", "/etc/web/decoys.json"]   # @HONEYPOT@
+          env:
+            - name: DECOY_SEED
+              valueFrom:
+                secretKeyRef: {name: decoy-seed, key: seed}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: health, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /, port: health}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/web, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: decoy-svc}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: decoy-svc
+spec:
+  selector: {app: decoy-svc}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+# No egress at all: a compromised decoy reaches nothing.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: decoy-svc
+spec:
+  podSelector:
+    matchLabels: {app: decoy-svc}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:   # Google load balancers and health checks (container-native NEG)
+        - ipBlock: {cidr: 130.211.0.0/22}
+        - ipBlock: {cidr: 35.191.0.0/16}
+      ports:
+        - {port: 8080}
+        - {port: 8081}
+    - from:   # in-cluster nginx, for example behind Alibaba Cloud WAF
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+      ports:
+        - {port: 8080}

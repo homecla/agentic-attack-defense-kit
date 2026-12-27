@@ -1,0 +1,23 @@
+rule enumeration_burst {
+  meta:
+    author = "agent-defense"
+    description = "Many different missing or failing paths from one client in an hour"
+    severity = "MEDIUM"
+    false_positives = "Search engines, an application that is failing, broken links with changing parameters, shared addresses. Tune the number on 14 days of logs"
+
+  events:
+    $e.metadata.log_type = "GCP_LOADBALANCING"
+    $e.principal.ip = $ip
+    (@MISSING@)
+
+  match:
+    $ip over 1h
+
+  outcome:
+    $risk_score = max(60)
+    $missing_paths = count_distinct($e.target.url)
+    $agents = array_distinct($e.network.http.user_agent)
+
+  condition:
+    $e and $missing_paths >= @ENUMERATION_BURST@
+}

@@ -1,0 +1,27 @@
+rule sequential_records {
+  meta:
+    author = "agent-defense"
+    description = "One client read many records with the same address and another number"
+    source = "Recommendation of the FBI, FLASH-20261113-001"
+    severity = "MEDIUM"
+    false_positives = "Exports, crawlers, long lists. Tune the number on 14 days of logs"
+
+  events:
+    $e.metadata.log_type = "GCP_LOADBALANCING"
+    $e.principal.ip = $ip
+    $e.network.http.response_code < 300
+    re.regex($e.target.url, `(?i)(/[0-9]+(/|\?|$)|[?&][a-z_-]*id=[0-9]+)`)
+    not re.regex($e.target.url, `(?i)\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|map|pdf)(\?|$)`)
+    $shape = re.replace($e.target.url, `[0-9]+`, `N`)
+
+  match:
+    $ip, $shape over 15m
+
+  outcome:
+    $risk_score = max(55)
+    $records = count_distinct($e.target.url)
+    $agents = array_distinct($e.network.http.user_agent)
+
+  condition:
+    $e and $records >= @SEQUENTIAL_RECORDS@
+}

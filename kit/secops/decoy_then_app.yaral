@@ -1,0 +1,31 @@
+rule decoy_then_app {
+  meta:
+    author = "agent-defense"
+    description = "A client touched a decoy and then got answers from the application"
+    severity = "HIGH"
+    false_positives = "With the honeypot on, the answers come from it: the load balancer log cannot tell. Shared addresses (company NAT, mobile carriers)"
+
+  events:
+    $d.metadata.log_type = "GCP_LOADBALANCING"
+    $d.principal.ip = $ip
+    re.regex($d.target.url, `(?i)^(https?://)?[^/]+/@DECOYS@(\?|$)`)
+
+    $a.metadata.log_type = "GCP_LOADBALANCING"
+    $a.principal.ip = $ip
+    not re.regex($a.target.url, `(?i)^(https?://)?[^/]+/@DECOYS@(\?|$)`)
+    $a.network.http.response_code >= 200
+    $a.network.http.response_code < 400
+    $d.metadata.event_timestamp.seconds < $a.metadata.event_timestamp.seconds
+
+  match:
+    $ip over 1h
+
+  outcome:
+    $risk_score = max(85)
+    $urls = array_distinct($a.target.url)
+    $agents = array_distinct($a.network.http.user_agent)
+    $app_requests = count_distinct($a.metadata.id)
+
+  condition:
+    $d and #a >= 10
+}

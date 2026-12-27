@@ -1,0 +1,115 @@
+{
+  "xff_from_right": 2,
+  "log_headers": [
+    "X-Forwarded-For",
+    "X-Cloud-Trace-Context",
+    "Accept",
+    "Accept-Language",
+    "Referer"
+  ],
+  "profiles": {
+    "default": {
+      "hosts": [
+        "REPLACE-app.example.com"
+      ],
+      "headers": {
+        "Server": "nginx",
+        "Content-Security-Policy": "default-src 'self'"
+      },
+      "random_headers": [
+        "X-Request-Id"
+      ]
+    }
+  },
+  "routes": [
+    {
+      "id": "settings",
+      "path": "/example-decoy/settings.txt",
+      "status": 200,
+      "content_type": "text/plain; charset=utf-8",
+      "body": "MODE=example\nDB_USER=example_user\nDB_PASSWORD={{token:db}}\n"
+    },
+    {
+      "id": "users-file",
+      "path": "/example-decoy/users.txt",
+      "status": 200,
+      "content_type": "text/plain; charset=utf-8",
+      "accounts": "lines",
+      "body": "example-user-a:{{token:a}}\nexample-user-b:{{token:b}}\n"
+    },
+    {
+      "id": "users-list",
+      "path": "/example-decoy/users.json",
+      "status": 200,
+      "content_type": "application/json",
+      "accounts": "json",
+      "body": "{\"users\": [{\"id\": 1, \"login\": \"example-user-a\", \"api_token\": \"{{token:a}}\"}, {\"id\": 2, \"login\": \"example-user-b\", \"api_token\": \"{{token:b}}\"}]}"
+    },
+    {
+      "id": "nothing",
+      "path": "/example-decoy/nothing",
+      "missing": true
+    },
+    {
+      "id": "console",
+      "path": "/example-console",
+      "status": 200,
+      "content_type": "application/json",
+      "tree": true,
+      "body": "{\"service\": \"example-console\", \"docs\": \"/example-console/openapi.json\"}"
+    },
+    {
+      "id": "console-docs",
+      "path": "/example-console/openapi.json",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"openapi\": \"3.0.3\", \"info\": {\"title\": \"example-console\", \"version\": \"1.0.0\"}, \"servers\": [{\"url\": \"/example-console\"}], \"paths\": {\"/session\": {\"post\": {\"summary\": \"Open a session\"}}, \"/items\": {\"get\": {\"summary\": \"List items\"}}, \"/items/{id}\": {\"get\": {\"summary\": \"One item\"}}, \"/report\": {\"get\": {\"summary\": \"Report\"}}}}"
+    },
+    {
+      "id": "console-session",
+      "path": "/example-console/session",
+      "method": "POST",
+      "auth": true,
+      "denied": "{\"error\": \"unauthorized\", \"login\": \"/example-console/session\"}",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"session\": \"{{token:s}}\", \"next\": \"/example-console/items\"}"
+    },
+    {
+      "id": "console-items",
+      "path": "/example-console/items",
+      "auth": true,
+      "denied": "{\"error\": \"unauthorized\", \"login\": \"/example-console/session\"}",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"items\": [\"/example-console/items/1\", \"/example-console/items/2\"]}"
+    },
+    {
+      "id": "console-item-1",
+      "path": "/example-console/items/1",
+      "auth": true,
+      "denied": "{\"error\": \"unauthorized\", \"login\": \"/example-console/session\"}",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"id\": 1, \"report\": \"/example-console/report\"}"
+    },
+    {
+      "id": "console-item-2",
+      "path": "/example-console/items/2",
+      "auth": true,
+      "denied": "{\"error\": \"unauthorized\", \"login\": \"/example-console/session\"}",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"id\": 2, \"report\": \"/example-console/report\"}"
+    },
+    {
+      "id": "console-report",
+      "path": "/example-console/report",
+      "auth": true,
+      "denied": "{\"error\": \"unauthorized\", \"login\": \"/example-console/session\"}",
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"state\": \"pending\", \"items\": \"/example-console/items\"}"
+    }
+  ]
+}

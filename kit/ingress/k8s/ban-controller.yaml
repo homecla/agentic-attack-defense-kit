@@ -1,0 +1,102 @@
+# The list. No data here on purpose: applying this file again keeps the bans in force.
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: client-bans, namespace: "@NAMESPACE@"}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ban-controller, namespace: "@NAMESPACE@"}
+---
+# It can change this one ConfigMap, and nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ban-controller, namespace: "@NAMESPACE@"}
+rules:
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [client-bans], verbs: [get, update]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ban-controller, namespace: "@NAMESPACE@"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ban-controller}
+subjects: [{kind: ServiceAccount, name: ban-controller, namespace: "@NAMESPACE@"}]
+---
+# It can read the logs of the decoys: in this namespace there is nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ban-controller, namespace: decoy-ns}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [list]}
+  - {apiGroups: [""], resources: [pods/log], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ban-controller, namespace: decoy-ns}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ban-controller}
+subjects: [{kind: ServiceAccount, name: ban-controller, namespace: "@NAMESPACE@"}]
+---
+# The agent runs in the nginx pods, with their ServiceAccount: it can only read the list.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ban-agent, namespace: "@NAMESPACE@"}
+rules:
+  - {apiGroups: [""], resources: [configmaps], resourceNames: [client-bans], verbs: [get, watch]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ban-agent, namespace: "@NAMESPACE@"}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ban-agent}
+subjects: [{kind: ServiceAccount, name: "@SERVICE_ACCOUNT@", namespace: "@NAMESPACE@"}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: ban-controller, namespace: "@NAMESPACE@"}
+spec:
+  replicas: 1                    # two would do the same work twice, without harm
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: ban-controller}}
+  template:
+    metadata: {labels: {app: ban-controller}}
+    spec:
+      serviceAccountName: ban-controller
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, runAsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: ban
+          image: ban
+          args: [controller, --hours, "@HOURS@", --then-ban, "@THEN_BAN@", --listen, "0.0.0.0:5514", --scan, "@SCAN@", --missing, "@SCAN_MISSING@", --blocked, "@SCAN_BLOCKED@", --fast, "@SCAN_FAST@", --fast-mode, "@SCAN_FAST_MODE@"]
+          ports: [{name: scan, containerPort: 5514, protocol: UDP}]
+          env:
+            - {name: BAN_CONFIGMAP, value: "@NAMESPACE@/client-bans"}
+            - {name: BAN_DIR, value: /etc/ban}
+          livenessProbe:
+            exec: {command: [sh, -c, 'test -n "$(find /tmp/alive -mmin -2)"']}
+            initialDelaySeconds: 30
+            periodSeconds: 60
+            timeoutSeconds: 5
+          resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: lists, mountPath: /etc/ban, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - {name: lists, configMap: {name: client-ban-lists}}
+        - {name: tmp, emptyDir: {}}
+---
+# Where scan-log.conf of nginx sends its lines. nginx needs this name to start.
+apiVersion: v1
+kind: Service
+metadata: {name: ban-controller, namespace: "@NAMESPACE@"}
+spec:
+  selector: {app: ban-controller}
+  ports: [{name: scan, port: 5514, targetPort: scan, protocol: UDP}]
+---
+# Whoever can write there can have a client diverted: only the namespace of nginx.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: ban-controller, namespace: "@NAMESPACE@"}
+spec:
+  podSelector: {matchLabels: {app: ban-controller}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{podSelector: {}}]
+      ports: [{port: 5514, protocol: UDP}]

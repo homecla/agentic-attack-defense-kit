@@ -1,0 +1,13 @@
+# kubectl apply -k .      Then the patch for nginx: see k8s/nginx-sidecar.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - k8s/ban-controller.yaml
+configMapGenerator:
+  - name: client-ban-lists
+    namespace: "@NAMESPACE@"
+    files: [allowlist.txt, proxies.txt]
+images:
+  - name: ban
+    newName: REPLACE_REGISTRY/ban
+    newTag: REPLACE_TAG

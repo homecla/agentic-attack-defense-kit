@@ -1,0 +1,28 @@
+rule framework_signature {
+  meta:
+    author = "agent-defense"
+    description = "Name or marker of a known attack framework. One line changes a name: no match says nothing"
+    source = "Values from ThreatDefence/agentic-attack-detections (MIT) and Unit 42, see THIRD_PARTY.md"
+    severity = "MEDIUM"
+    false_positives = "Authorized assessments. An unsigned token can come from a badly made client"
+
+  events:
+    $e.metadata.log_type = "GCP_LOADBALANCING"
+    $e.principal.ip = $ip
+    (
+      re.regex($e.network.http.user_agent, `(?i)(^|[^a-z])(artex-(readonly|pentest|audit|verify|spawn|enrich|worker|canary|authorized|auth-pentest|agent|judge|recon)|artex(verify)?/[0-9]|antifox-enrich|scopeweaver|hexstrike-|cyberstrikeai|spa-api-recon|security-testing; authorized|recon-audit|norma/0\.4$)`) or
+      re.regex($e.target.url, `(?i)(zzz[-_]nonexistent|notexist-xyz|artex_write_probe|artx_persist_ok|artex_control_marker|artex-probe-|state=notvalidb64|hexstrikexsstest|osprobe(_|%5f)|zz[-_]no[-_]such|zzq\.nonexistent|zzzrandom[0-9]|nonexistent-i[0-9]|precheck\.not-a-user)`) or
+      re.regex($e.target.url, `(eyJhbGciOi(Jub25l|JOb25l|JOT05F)I|eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lI)`)
+    )
+
+  match:
+    $ip over 1h
+
+  outcome:
+    $risk_score = max(60)
+    $urls = array_distinct($e.target.url)
+    $agents = array_distinct($e.network.http.user_agent)
+
+  condition:
+    $e
+}

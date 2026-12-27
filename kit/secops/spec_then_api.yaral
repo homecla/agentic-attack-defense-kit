@@ -1,0 +1,29 @@
+rule spec_then_api {
+  meta:
+    author = "agent-defense"
+    description = "A client read an API description or a source map, and within a minute called the API"
+    source = "Behaviour published by Unit 42, see THIRD_PARTY.md"
+    severity = "MEDIUM"
+    false_positives = "Swagger UI, developers. Better: take these files off the internet"
+
+  events:
+    $spec.metadata.log_type = "GCP_LOADBALANCING"
+    $spec.principal.ip = $ip
+    $spec.network.http.response_code < 300
+    re.regex($spec.target.url, `(?i)^(https?://)?[^/]+(/[^?]*)?(/(openapi|swagger|api-docs)([^/?]*\.(json|ya?ml))?|\.js\.map)(\?|$)`)
+    $api.metadata.log_type = "GCP_LOADBALANCING"
+    $api.principal.ip = $ip
+    re.regex($api.target.url, `(?i)^(https?://)?[^/]+/(api|rest|graphql|v[0-9]+)(/|\?|$)`)
+    not re.regex($api.target.url, `(?i)(openapi|swagger|api-docs)`)
+    $spec.metadata.event_timestamp.seconds <= $api.metadata.event_timestamp.seconds
+
+  match:
+    $ip over 1m
+
+  outcome:
+    $risk_score = max(55)
+    $calls = array_distinct($api.target.url)
+
+  condition:
+    $spec and #api >= 5
+}

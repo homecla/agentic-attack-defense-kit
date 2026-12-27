@@ -1,0 +1,26 @@
+rule script_file {
+  meta:
+    author = "agent-defense"
+    description = "A script file that the site does not have answered 2xx: it can be a web shell"
+    source = "Indicator of the FBI, FLASH-20261113-001"
+    severity = "HIGH"
+    false_positives = "An application that answers 200 to any path. Look at the file on the server"
+
+  events:
+    $e.metadata.log_type = "GCP_LOADBALANCING"
+    $e.principal.ip = $ip
+    $e.network.http.response_code >= 200
+    $e.network.http.response_code < 300
+    re.regex($e.target.url, `(?i)^(https?://)?[^/]+@SCRIPTS@(\?|$)`)
+    not re.regex($e.target.url, `(?i)^(https?://)?[^/]+/@DECOYS@(\?|$)`)
+
+  match:
+    $ip over 1h
+
+  outcome:
+    $risk_score = max(80)
+    $files = array_distinct($e.target.url)
+
+  condition:
+    $e
+}

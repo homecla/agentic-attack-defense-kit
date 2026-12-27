@@ -1,0 +1,26 @@
+rule ai_service_call {
+  meta:
+    author = "agent-defense"
+    description = "A server calls the API of a language model. Leave out, with a reference list, the systems that do it for work"
+    source = "Indicator of the FBI, FLASH-20261113-001"
+    severity = "MEDIUM"
+    false_positives = "Applications, developers and tools that use these services"
+
+  events:
+    $e.metadata.event_type = "NETWORK_DNS" or $e.metadata.event_type = "NETWORK_CONNECTION" or $e.metadata.event_type = "NETWORK_HTTP"
+    $e.principal.hostname = $host
+    (
+      re.regex($e.network.dns.questions.name, `(?i)^(@AI_SERVICES@)\.?$`) or
+      re.regex($e.target.hostname, `(?i)^(@AI_SERVICES@)$`)
+    )
+
+  match:
+    $host over 1h
+
+  outcome:
+    $risk_score = max(47)
+    $services = array_distinct($e.target.hostname)
+
+  condition:
+    $e
+}

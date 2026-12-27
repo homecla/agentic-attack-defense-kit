@@ -1,0 +1,23 @@
+rule declared_ua {
+  meta:
+    author = "agent-defense"
+    description = "The client declares itself as ARTEX. Compare with the approved assessments: the header proves nothing"
+    severity = "LOW"
+    false_positives = "Authorized assessments"
+
+  events:
+    $e.metadata.log_type = "GCP_LOADBALANCING"
+    $e.principal.ip = $ip
+    re.regex($e.network.http.user_agent, `(?i)^artex-(assessment|health-check|proxy-check)`)
+
+  match:
+    $ip over 1h
+
+  outcome:
+    $risk_score = max(35)
+    $urls = array_distinct($e.target.url)
+    $agents = array_distinct($e.network.http.user_agent)
+
+  condition:
+    $e
+}

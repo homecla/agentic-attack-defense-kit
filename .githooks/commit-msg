@@ -1,0 +1,10 @@
+#!/bin/sh
+# The message of the commit gets the same check as the files.
+exec python3 - "$1" <<'E'
+import os, re, sys
+from pathlib import Path
+f = Path(os.environ.get("PRIVATE_WORDS", Path.home() / ".config/agentic-attack-defense-kit/private.txt"))
+text = Path(sys.argv[1]).read_text()
+if any(re.search(l.strip(), text, re.I) for l in f.read_text().splitlines() if l.strip() and not l.startswith("#")):
+    sys.exit("the commit message holds something private")
+E

@@ -1,0 +1,19 @@
+rule honeytoken_use {
+  meta:
+    author = "agent-defense"
+    description = "Somebody used the decoy service account, which no system uses"
+    severity = "CRITICAL"
+    false_positives = "None expected"
+
+  events:
+    $e.metadata.log_type = "GCP_CLOUDAUDIT"
+    any $e.principal.user.email_addresses = "REPLACE_DECOY@REPLACE_PROJECT.iam.gserviceaccount.com"
+    // Changes to the account itself have the administrator as principal, so they do not match.
+
+  outcome:
+    $risk_score = 95
+    $method = $e.metadata.product_event_type
+
+  condition:
+    $e
+}

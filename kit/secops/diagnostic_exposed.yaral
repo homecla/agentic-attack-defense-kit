@@ -1,0 +1,25 @@
+rule diagnostic_exposed {
+  meta:
+    author = "agent-defense"
+    description = "A page with the environment, the metrics or the memory of a process answered 2xx to a client"
+    severity = "MEDIUM"
+    false_positives = "Prometheus or monitoring that passes the load balancer: exclude their IPs. A single-page application answers 200 to any path: check the response"
+
+  events:
+    $e.metadata.log_type = "GCP_LOADBALANCING"
+    $e.principal.ip = $ip
+    $e.network.http.response_code >= 200
+    $e.network.http.response_code < 300
+    re.regex($e.target.url, `(?i)^(https?://)?[^/]+/(env|metrics|actuator(/(env|configprops|heapdump|threaddump|prometheus))?|heapdump|configprops|debug/(vars|pprof)|server-status|phpinfo\.php)/?(\?|$)`)
+
+  match:
+    $ip over 10m
+
+  outcome:
+    $risk_score = max(60)
+    $urls = array_distinct($e.target.url)
+    $agents = array_distinct($e.network.http.user_agent)
+
+  condition:
+    $e
+}

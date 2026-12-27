@@ -1,0 +1,39 @@
+{
+  "description": "nginx access log (log_format ecs_like) and ModSecurity JSON audit log, to ECS",
+  "processors": [
+    {"drop": {"if": "ctx.message == null || !ctx.message.startsWith('{')"}},
+    {"json": {"field": "message", "target_field": "j"}},
+    {"script": {"source": "
+      String uri; def j = ctx.j;
+      ctx.ecs = ['version': '8.11'];
+      if (j.transaction != null) {
+        def t = j.transaction;
+        ctx.event = ['dataset': 'waf', 'kind': 'event', 'category': ['web'], 'action': t.is_interrupted == true ? 'blocked' : 'detected'];
+        ctx.source = ['ip': t.client_ip];
+        ctx.http = ['request': ['method': t.request?.method], 'response': ['status_code': t.response?.http_code]];
+        ctx.host = ['name': t.request?.hostname];
+        uri = t.request?.uri;
+        def ids = new ArrayList(); def names = new ArrayList();
+        if (t.messages != null) { for (m in t.messages) { ids.add(m.details?.ruleId); names.add(m.message); } }
+        ctx.rule = ['id': ids, 'name': names];
+      } else {
+        ctx.event = ['dataset': 'gateway', 'kind': 'event', 'category': ['web'], 'action': j.banned == '1' ? 'banned' : j.banned == '2' ? 'diverted' : 'served'];
+        ctx.source = ['ip': j.client_ip];
+        ctx.http = ['request': ['method': j.method, 'id': j.request_id, 'referrer': j.referer], 'response': ['status_code': j.status, 'body': ['bytes': j.bytes]]];
+        ctx.user_agent = ['original': j.user_agent];
+        ctx.host = ['name': j.host];
+        uri = j.uri;
+        ctx.access_time = j.time;
+      }
+      if (uri == null) { uri = ''; }
+      if (uri.length() > 2048) { uri = uri.substring(0, 2048); }
+      int q = uri.indexOf('?');
+      ctx.url = ['original': uri, 'path': q < 0 ? uri : uri.substring(0, q)];
+      if (q >= 0) { ctx.url.query = uri.substring(q + 1); }
+      ctx.remove('j'); ctx.remove('message');
+    "}},
+    {"date": {"field": "access_time", "formats": ["ISO8601"], "if": "ctx.access_time != null"}},
+    {"remove": {"field": "access_time", "ignore_missing": true}}
+  ],
+  "on_failure": [{"set": {"field": "error.message", "value": "{{ _ingest.on_failure_message }}"}}]
+}

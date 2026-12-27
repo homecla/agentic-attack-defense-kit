@@ -1,0 +1,7 @@
+__pycache__/
+.DS_Store
+# Your own sites, with real paths, headers and decoys, stay out.
+kit/sites/*
+!kit/sites/example/
+*.env
+list.conf

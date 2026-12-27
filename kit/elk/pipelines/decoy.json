@@ -1,0 +1,21 @@
+{
+  "description": "log of the decoy service, to ECS",
+  "processors": [
+    {"drop": {"if": "ctx.message == null || !(ctx.message.contains('\"decoy_touch\"') || ctx.message.contains('\"honeypot_request\"'))"}},
+    {"json": {"field": "message", "target_field": "j"}},
+    {"date": {"field": "j.time", "formats": ["ISO8601"]}},
+    {"script": {"source": "
+      def j = ctx.j;
+      ctx.ecs = ['version': '8.11'];
+      ctx.event = ['dataset': 'decoy', 'kind': 'event', 'category': ['web'], 'action': j.message];
+      ctx.source = ['ip': j.client_ip];
+      ctx.host = ['name': j.host];
+      ctx.url = ['path': j.path];
+      ctx.user_agent = ['original': j.user_agent];
+      ctx.http = ['request': ['method': j.method], 'response': ['status_code': j.status]];
+      ctx.decoy = ['id': j.decoy_id, 'ip_source': j.client_ip_source, 'honeytoken': j.honeytoken, 'param_names': j.param_names, 'has_authorization': j.has_authorization];
+      ctx.remove('j'); ctx.remove('message');
+    "}}
+  ],
+  "on_failure": [{"set": {"field": "error.message", "value": "{{ _ingest.on_failure_message }}"}}]
+}

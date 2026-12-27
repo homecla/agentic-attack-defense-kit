@@ -1,0 +1,40 @@
+# Adds the agent to YOUR nginx:   kubectl -n @NAMESPACE@ patch deploy @DEPLOYMENT@ --patch-file nginx-sidecar.yaml
+# nginx must already include ban-map.conf in http{} and ban-server.conf, decoy-locations.conf in server{}.
+# Set worker_shutdown_timeout (for example 30s): each reload leaves the old workers alive until their connections end.
+spec:
+  template:
+    spec:
+      shareProcessNamespace: true          # the agent sends SIGHUP to nginx. The containers of this pod see each other's processes
+      initContainers:
+        - &agent
+          name: ban-list
+          image: REPLACE_REGISTRY/ban:REPLACE_TAG
+          args: [agent, --once]
+          env: [{name: BAN_CONFIGMAP, value: "@NAMESPACE@/client-bans"}]
+          resources: {requests: {cpu: 5m, memory: 24Mi}, limits: {memory: 96Mi}}
+          securityContext:
+            runAsUser: @UID@               # the user of the nginx master process, or the signal is refused
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: bans, mountPath: /etc/nginx/bans}
+            - {name: ban-tmp, mountPath: /tmp}
+            - {name: ban-token, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      containers:
+        - <<: *agent
+          name: ban-agent
+          args: [agent]
+        - name: "@CONTAINER@"
+          volumeMounts:
+            - {name: bans, mountPath: /etc/nginx/bans, readOnly: true}
+            - {name: fake-secrets, mountPath: /etc/nginx/fake-secrets, readOnly: true}
+      volumes:
+        - {name: fake-secrets, secret: {secretName: fake-secrets, optional: true}}
+        - {name: bans, emptyDir: {}}
+        - {name: ban-tmp, emptyDir: {}}
+        - name: ban-token
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}

@@ -1,0 +1,20 @@
+{
+  "description": "Kubernetes API audit log, to ECS",
+  "processors": [
+    {"json": {"field": "message", "target_field": "j"}},
+    {"date": {"field": "j.requestReceivedTimestamp", "formats": ["ISO8601"]}},
+    {"script": {"source": "
+      def j = ctx.j;
+      ctx.ecs = ['version': '8.11'];
+      ctx.event = ['dataset': 'k8s_audit', 'kind': 'event', 'category': ['iam'], 'action': j.verb, 'outcome': j.responseStatus?.code != null && j.responseStatus.code < 400 ? 'success' : 'failure'];
+      if (j.sourceIPs != null && j.sourceIPs.size() > 0) { ctx.source = ['ip': j.sourceIPs[0]]; }
+      ctx.user = ['name': j.user?.username];
+      ctx.user_agent = ['original': j.userAgent];
+      ctx.url = ['original': j.requestURI];
+      ctx.http = ['response': ['status_code': j.responseStatus?.code]];
+      ctx.k8s = ['resource': j.objectRef?.resource, 'namespace': j.objectRef?.namespace, 'name': j.objectRef?.name, 'subresource': j.objectRef?.subresource];
+      ctx.remove('j'); ctx.remove('message');
+    "}}
+  ],
+  "on_failure": [{"set": {"field": "error.message", "value": "{{ _ingest.on_failure_message }}"}}]
+}

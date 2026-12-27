@@ -1,0 +1,25 @@
+rule decoy_account {
+  meta:
+    author = "agent-defense"
+    description = "Login with a decoy account, successful or not: nobody has this name"
+    severity = "HIGH"
+    false_positives = "Your own tests of the decoys"
+
+  events:
+    $e.metadata.event_type = "USER_LOGIN"
+    $e.principal.ip = $ip
+    (
+      re.regex($e.target.user.userid, `(?i)^(@ACCOUNTS@)(@.*)?$`) or
+      re.regex($e.target.user.email_addresses, `(?i)^(@ACCOUNTS@)@`)
+    )
+
+  match:
+    $ip over 1h
+
+  outcome:
+    $risk_score = max(85)
+    $accounts = array_distinct($e.target.user.userid)
+
+  condition:
+    $e
+}

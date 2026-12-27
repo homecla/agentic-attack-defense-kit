@@ -1,0 +1,23 @@
+rule decoy_touch {
+  meta:
+    author = "agent-defense"
+    description = "A client asked for a decoy path that no page links to"
+    severity = "HIGH"
+    false_positives = "Internet-wide scanners, when a decoy has a well-known path. Your own scanners: exclude their IPs"
+
+  events:
+    $e.metadata.log_type = "GCP_LOADBALANCING"
+    $e.principal.ip = $ip
+    re.regex($e.target.url, `(?i)^(https?://)?[^/]+/@DECOYS@(\?|$)`)
+
+  match:
+    $ip over 10m
+
+  outcome:
+    $risk_score = max(75)
+    $urls = array_distinct($e.target.url)
+    $agents = array_distinct($e.network.http.user_agent)
+
+  condition:
+    $e
+}

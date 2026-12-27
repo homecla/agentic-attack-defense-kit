@@ -1,0 +1,28 @@
+rule agent_reads_api {
+  meta:
+    author = "agent-defense"
+    description = "One client read three or more of robots.txt, sitemap.xml and API descriptions, and no page asset. The part on pauses exists only for Elastic"
+    source = "Idea from ThreatDefence/agentic-attack-detections (MIT, see THIRD_PARTY.md)"
+    severity = "MEDIUM"
+    false_positives = "API monitors, documentation crawlers. Never ban on this alone"
+
+  events:
+    $e.metadata.log_type = "GCP_LOADBALANCING"
+    $e.principal.ip = $ip
+    // Only these files and the page assets: with no asset, every event counted below is one of the files.
+    re.regex($e.target.url, `(?i)^(https?://)?[^/]+(/robots\.txt|/sitemap\.xml|[^?]*/(openapi|swagger|api-docs|graphql|graphiql)[^?]*|[^?]*\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|map))(\?|$)`)
+    $path = re.capture($e.target.url, `^(?:https?://)?[^/]+(/[^?]*)`)
+
+  match:
+    $ip over 15m
+
+  outcome:
+    $risk_score = max(47)
+    $discovery = count_distinct($path)
+    $api = sum(if(re.regex($e.target.url, `(?i)^(https?://)?[^/]+[^?]*/(openapi|swagger|api-docs|graphql|graphiql)`), 1, 0))
+    $assets = sum(if(re.regex($e.target.url, `(?i)\.(js|mjs|css|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|eot|map)(\?|$)`), 1, 0))
+    $agents = array_distinct($e.network.http.user_agent)
+
+  condition:
+    $e and $discovery >= 3 and $api >= 1 and $assets = 0
+}

@@ -1,0 +1,23 @@
+rule canary_login {
+  meta:
+    author = "agent-defense"
+    description = "Login with an invented name that attack agents use to learn how a refusal looks. A login as admin often follows"
+    source = "Values published by Unit 42, see THIRD_PARTY.md"
+    severity = "MEDIUM"
+    false_positives = "Authorized assessments, automatic tests of the login. No match says nothing"
+
+  events:
+    $e.metadata.event_type = "USER_LOGIN"
+    $e.principal.ip = $ip
+    re.regex($e.target.user.userid, `(?i)(^zz[-_]?no|^zzq\.|^zzz|nonexistent|no[-_.]such[-_.]user|not-a-user)`)
+
+  match:
+    $ip over 1h
+
+  outcome:
+    $risk_score = max(60)
+    $names = array_distinct($e.target.user.userid)
+
+  condition:
+    $e
+}
